@@ -1997,6 +1997,57 @@ kubectl -n kube-system get pods | grep vpa
   ```
   *(참고: `metrics-server`가 클러스터에 없으면 `vpa-recommender`가 추천 수치를 계산할 수 없어 Recommendation 영역이 비어있게 됩니다.)*
 
+---
+
+## 37. 클러스터 노드 유지보수 (`cordon`, `drain`, `uncordon`)
+
+서버 OS 업그레이드, 재부팅 또는 하드웨어 점검 시 파드 중단 없이 안전하게 노드를 비우고 복구하는 3대 명령어입니다.
+
+### 1) 3대 명령어 비교
+| 명령어 | 노드 상태 (`kubectl get nodes`) | 신규 파드 진입 | 기존 파드 처리 | 용도 |
+| :--- | :--- | :---: | :--- | :--- |
+| **`kubectl cordon <노드>`** | `Ready,SchedulingDisabled` | 차단 | **유지 (안 쫓아냄)** | 새 파드만 못 들어오게 막을 때 |
+| **`kubectl drain <노드> --ignore-daemonsets`** | `Ready,SchedulingDisabled` | 차단 | **종료 후 다른 노드로 대피 (`Evict`)** | 노드를 완전히 비우고 점검/재부팅할 때 |
+| **`kubectl uncordon <노드>`** | `Ready` | 허용 | 유지 | 점검 완료 후 다시 파드를 받을 수 있게 열 때 |
+
+---
+
+### 2) `drain` 동작 원리 및 주의 옵션
+* **대피 원리**: 파드가 살아있는 채로 순간이동하는 것이 아니라, `drain`이 기존 파드를 안전하게 종료(`Evict`)시키면 부모(`Deployment`/`ReplicaSet`)가 이를 감지해 출입 금지(`SchedulingDisabled`)가 아닌 다른 정상 노드에 새 파드를 즉시 재생성합니다.
+* **`--ignore-daemonsets` 필수 이유**: `kube-proxy`, `flannel` 같은 `DaemonSet` 파드는 모든 노드에 1개씩 꼭 존재해야 하므로 일반 대피가 불가능합니다. 이 옵션을 주지 않으면 `drain`이 오류를 내며 중단됩니다.
+* **단독 파드(`Pod`) 주의**: `Deployment` 없이 단독으로 띄운 파드는 재생성해 줄 부모가 없으므로 `drain` 시 영구 삭제됩니다. (강제 삭제 허용 시 `--force` 옵션 필요)
+
+```bash
+# 1. 노드 위치 확인
+kubectl get pods -o wide
+
+# 2. 노드 비우기 및 진입 차단
+kubectl drain node01 --ignore-daemonsets
+
+# 3. 점검 완료 후 노드 다시 열기
+kubectl uncordon node01
+```
+
+---
+
+### 3) 실전 트러블슈팅 및 상황별 선택 기준
+
+* **마스터 노드(`controlplane`)에도 일반 파드가 배치되는 이유 확인**:
+  ```bash
+  kubectl describe node controlplane | grep -i taint
+  # Taints: <none> 이면 마스터 테인트가 해제되어 있어 일반 파드도 배치됨
+  ```
+* **단독 파드(`hr-app`)가 있을 때 `drain` 실패 원인**:
+  ```text
+  error: unable to drain node "node01" due to error: cannot delete Pods that declare no controller (use --force to override): default/hr-app
+  ```
+  * 부모 컨트롤러(`Deployment`/`ReplicaSet`)가 없는 단독 파드는 `drain` 시 자동 복구되지 않고 영구 삭제(`will be lost forever`)되므로 쿠버네티스가 안전을 위해 중단시킵니다.
+  * 정말 삭제해도 무방할 때만 `--force`를 추가합니다: `kubectl drain node01 --ignore-daemonsets --force`
+* **기존 파드(`hr-app`)는 살려둔 채 신규 파드만 막고 싶을 때**:
+  * `drain` 대신 `kubectl cordon node01`만 실행하여 기존 파드는 유지하고 추가 스케줄링만 차단합니다.
+
+
+
 
 
 

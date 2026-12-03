@@ -1,0 +1,2034 @@
+# Kubernetes Core Study Guide
+
+쿠버네티스 핵심 아키텍처, YAML 매니페스트 문법, 네트워크 통신 계층, CLI 탐색 도구 및 시스템 설정 가이드입니다.
+
+---
+
+## 1. Pod YAML 기본 구조 및 베이스 템플릿
+
+`kubectl run <이름> --image=<이미지> --dry-run=client -o yaml` 명령으로 추출한 기본 YAML에서 불필요한 자동 완성 필드를 정리하여 배포용 템플릿을 구성합니다.
+
+### 1) 자동 생성 원본
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    run: mc-pod-1
+  name: mc-pod-1
+  namespace: mc-namespace
+spec:
+  containers:
+  - image: nginx:1-alpine
+    name: mc-pod-1
+    resources: {}
+  dnsPolicy: ClusterFirst
+  restartPolicy: Always
+status: {}
+```
+
+### 2) 필드별 역할 및 유지/삭제 기준
+| 필드 | 역할 | 유지 여부 | 기준 |
+| :--- | :--- | :--- | :--- |
+| `apiVersion: v1` | 리소스 API 버전 | 유지 (필수) | Pod, Service 등 코어 리소스는 `v1`에 속합니다. |
+| `kind: Pod` | 리소스 종류 | 유지 (필수) | 생성할 리소스 종류를 선언합니다. |
+| `metadata.name` | 파드 고유 이름 | 유지 (필수) | 클러스터 내 식별자입니다. |
+| `metadata.namespace` | 소속 네임스페이스 | 조건부 유지 | default 외 네임스페이스 지정 시 필요합니다. |
+| `metadata.labels` | 라벨 목록 | 삭제 가능 | 요구조건에 별도 라벨 지정이 없으면 제거합니다. |
+| `spec.containers` | 컨테이너 목록 | 유지 (필수) | 실행할 컨테이너 목록입니다. 하이픈(`-`)으로 나열합니다. |
+| `spec.resources: {}` | 자원 할당/제한 | 삭제 가능 | 빈 맵(`{}`)이므로 요구조건이 없으면 제거합니다. |
+| `spec.dnsPolicy` | DNS 조회 정책 | 삭제 가능 | 생략 시 `ClusterFirst`가 자동 적용됩니다. |
+| `spec.restartPolicy` | 재시작 정책 | 삭제 가능 | 생략 시 `Always`가 기본 적용됩니다. |
+| `status: {}` | 상태 보고 필드 | 삭제 (필수) | 쿠버네티스 엔진이 기록하는 런타임 상태 필드입니다. |
+
+### 3) 정리된 최소 베이스 매니페스트
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mc-pod
+  namespace: mc-namespace
+spec:
+  containers:
+  - image: nginx:1-alpine
+    name: mc-pod-1
+```
+
+---
+
+## 2. YAML 문법 규칙: 하이픈(-)과 들여쓰기
+
+### 1) 하이픈(-)을 붙이는 경우 (배열/List)
+동일한 종류의 항목을 여러 개 나열할 수 있는 필드는 `-`로 시작합니다.
+* `spec.containers`: 파드 안에 여러 컨테이너를 나열할 수 있으므로 각 컨테이너마다 `-` 사용
+* `env`: 한 컨테이너에 여러 환경변수를 넣을 수 있으므로 각 항목마다 `-` 사용
+* `volumeMounts`: 여러 마운트 경로를 지정할 수 있으므로 각 항목마다 `-` 사용
+* `spec.volumes`: 여러 볼륨을 정의할 수 있으므로 각 항목마다 `-` 사용
+
+### 2) 하이픈(-)을 붙이지 않는 경우 (단일 속성/Map)
+목록의 제목 역할을 하거나, 키-값 쌍인 필드는 `-` 없이 들여쓰기만 적용합니다.
+* `spec:`, `containers:`, `env:`, `volumeMounts:`, `volumes:` (블록 선언 헤더)
+* `valueFrom:`, `fieldRef:`, `fieldPath:` (환경변수 내부 세부 참조 경로)
+
+### 3) 컨테이너 내부 필드 세로 정렬
+컨테이너 블록 내부 속성(`image`, `name`, `env`, `command`, `args`, `volumeMounts`)은 같은 열에 위치해야 합니다.
+```yaml
+spec:
+  containers:
+  - image: nginx:1-alpine
+    name: mc-pod-1
+    env:                       # image, name과 동일한 세로 라인
+      - name: NODE_NAME        # 리스트 시작: 들여쓰기 후 하이픈
+        valueFrom:             # name과 동일 세로 라인 (하이픈 없음)
+          fieldRef:
+            fieldPath: spec.nodeName
+```
+
+---
+
+## 3. 파드 불변성(Immutability) 규칙
+
+실행 중인 파드(`kind: Pod`)는 리소스 안정성을 위해 대부분의 필드가 수정 불가능(Immutable)하도록 제한되어 있습니다.
+
+### 1) 수정 불가능 항목
+`kubectl edit pod`으로 수정 후 저장 시 거부되거나 임시 파일로 분리됩니다.
+* `metadata.name`, `metadata.namespace`
+* 컨테이너 추가 및 삭제
+* `spec.containers[*].command`, `spec.containers[*].args`
+* `ports`, `volumeMounts`
+
+### 2) 수정 가능 예외 항목 (3가지)
+1. `spec.containers[*].image`: 컨테이너 이미지 태그 및 버전
+2. `spec.initContainers[*].image`: Init 컨테이너 이미지
+3. `spec.activeDeadlineSeconds`: 파드 최대 실행 제한 시간(초)
+
+### 3) 수정 불가능 필드 변경 시 작업 절차
+```bash
+# YAML 파일 추출 후 강제 교체
+kubectl get pod <파드명> -o yaml > pod.yaml
+vi pod.yaml
+kubectl replace --force -f pod.yaml
+
+# 또는 삭제 후 재배포
+kubectl delete pod <파드명>
+kubectl apply -f pod.yaml
+```
+
+---
+
+## 4. 리소스별 apiVersion 및 kind 레퍼런스
+
+| 기능 그룹 | apiVersion | kind | 설명 |
+| :--- | :--- | :--- | :--- |
+| **Workloads** | `apps/v1` | `ReplicaSet` | 파드 복제본 개수 보장 |
+| | `apps/v1` | `Deployment` | 무중단 롤링 업데이트 제공 |
+| | `apps/v1` | `DaemonSet` | 모든 노드에 파드 1개씩 배포 |
+| | `apps/v1` | `StatefulSet` | 상태가 유지되는 앱 배포 |
+| **Core** | `v1` | `Pod` | 컨테이너 실행 최소 단위 |
+| | `v1` | `Service` | 파드 앞단의 고정 대표 IP/DNS |
+| | `v1` | `Namespace` | 작업 공간 격리 |
+| | `v1` | `ConfigMap` | 설정 데이터 주입 |
+| | `v1` | `Secret` | 암호화 대상 민감 데이터 주입 |
+| | `v1` | `PersistentVolume` | 영구 저장소 정의 |
+| | `v1` | `PersistentVolumeClaim` | 저장소 할당 요청 |
+| | `v1` | `ServiceAccount` | 파드 실행 프로세스 인증 계정 |
+| **Batch** | `batch/v1` | `Job` | 1회성 작업 실행 후 정상 종료 |
+| | `batch/v1` | `CronJob` | 주기적 반복 작업 실행 |
+| **Networking** | `networking.k8s.io/v1` | `Ingress` | L7 라우팅 및 SSL 종단 |
+| | `networking.k8s.io/v1` | `NetworkPolicy` | 파드 간 통신 방화벽 규칙 |
+| **Storage** | `storage.k8s.io/v1` | `StorageClass` | 볼륨 동적 프로비저닝 템플릿 |
+| **RBAC** | `rbac.authorization.k8s.io/v1` | `Role` | 네임스페이스 단위 권한 정의 |
+| | `rbac.authorization.k8s.io/v1` | `RoleBinding` | Role과 대상(User/SA) 바인딩 |
+| | `rbac.authorization.k8s.io/v1` | `ClusterRole` | 클러스터 전역 권한 정의 |
+| | `rbac.authorization.k8s.io/v1` | `ClusterRoleBinding` | ClusterRole과 대상 바인딩 |
+
+CLI 확인 명령어:
+```bash
+kubectl explain <리소스이름>
+```
+
+---
+
+## 5. Selector, Template, Label의 관계와 일치 규칙
+
+Deployment 매니페스트 작성 시 라벨이 쓰이는 세 위치의 목적과 제약 조건입니다.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-deploy
+  labels:
+    app: my-deploy      # [A] Deployment 자체의 라벨
+
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: web-server   # [B] 관리 대상 파드를 식별하는 라벨 조건
+
+  template:             # 파드 템플릿
+    metadata:
+      labels:
+        app: web-server # [C] 생성될 파드에 붙일 라벨
+    spec:
+      containers:
+      - name: nginx
+        image: nginx
+```
+
+### 1) 가장 쉬운 마트 진열대 비유
+* **`selector` (직원의 눈 / 확인 기준)**:
+  * "진열대에 **`app: web-server`** 상표(라벨)를 단 파드가 지금 몇 개 있나 센다."
+* **`template` (창고의 물건 틀 / 생산 설계도)**:
+  * "세어봤더니 목표 개수(`replicas: 3`)보다 부족할 때, **실제로 새로 찍어내어 진열대에 채워 넣을 파드의 제품 사양서**."
+* **핵심 원리**:
+  * **새로 생성되는 파드의 실제 라벨은 바로 `template.metadata.labels`에 적힌 라벨을 그대로 달고 태어납니다.**
+  * 파드가 태어날 때 가슴팍에 붙이고 나올 스티커가 바로 `template` 안의 라벨입니다.
+
+---
+
+### 2) 매칭 제약 조건 (왜 둘이 같아야 하는가?)
+* `[B] selector.matchLabels`와 `[C] template.metadata.labels`는 **100% 일치**해야 합니다.
+* **불일치 시 발생하는 문제**:
+  * 직원은 `app: web-server`를 찾고 있는데(`selector`), 창고 틀(`template`)에서는 실수로 `app: db-server` 라벨을 단 파드를 찍어냅니다.
+  * 직원이 진열대를 다시 봐도 `app: web-server`는 여전히 0개이므로, 파드가 모자란다고 판단하여 파드를 무한정 계속 생산하다가 서버가 다운됩니다.
+* 따라서 쿠버네티스는 `[B]`와 `[C]`가 한 글자라도 다르면 `selector does not match template labels` 에러를 내며 배포를 사전에 거부합니다.
+* **Service와의 연동**:
+  * Service의 `spec.selector` 역시 파드가 입고 태어난 `[C]` 라벨과 일치해야 트래픽이 정상적으로 전달됩니다.
+
+
+---
+
+## 6. 네임스페이스 검색 트러블슈팅
+
+특정 리소스가 어느 네임스페이스에 존재하는지 모를 때의 검색 명령어와 실패 패턴입니다.
+
+### 1) 오답 패턴
+* `kubectl get pods | grep blue`: 네임스페이스를 지정하지 않으면 default 네임스페이스만 탐색합니다.
+* `kubectl get pods -n all`: all이라는 이름의 네임스페이스를 탐색합니다.
+* `kubectl get all`: 모든 리소스 종류를 default 네임스페이스 내에서만 탐색합니다.
+* `kubectl get pods --all-ns`: 존재하지 않는 플래그입니다.
+
+### 2) 올바른 명령어
+```bash
+# 전체 네임스페이스 대상 파드 검색
+kubectl get pods --all-namespaces | grep blue
+
+# 단축 옵션 (-A)
+kubectl get pods -A | grep blue
+kubectl get svc -A
+kubectl get deploy -A
+```
+
+---
+
+## 7. 쿠버네티스 통신 계층 3단계
+
+| 계층 | 통신 주체 | 통신 경로 | IP 주소 | Service 필요 여부 |
+| :--- | :--- | :--- | :--- | :---: |
+| 1단계 | 파드 내부 컨테이너 간 | `localhost:<포트>` | 동일 IP 공유 | 불필요 |
+| 2단계 | 파드와 파드 간 (직접 통신) | `상대 파드 IP` | 파드별 고유 IP | 불필요 |
+| 3단계 | 서비스를 통한 파드 통신 | `서비스 도메인/IP` | 가상 IP(ClusterIP)를 통해 라우팅 | 필수 |
+
+### 1) 동일 파드 내부 통신
+파드는 단일 네트워크 네임스페이스를 공유합니다. 컨테이너 개수와 관계없이 파드 1개에 IP 1개가 배정되므로, 내부 컨테이너 간 통신은 `localhost`로 처리됩니다.
+
+### 2) Service가 필요한 이유
+파드는 재생성 시마다 IP가 변경됩니다. 고정된 DNS 이름과 가상 IP(ClusterIP)를 제공하여 백엔드 파드가 교체되어도 안정적인 통신을 유지하기 위해 Service를 사용합니다.
+
+### 3) 네임스페이스 내부 및 교차 DNS 규칙
+* 동일 네임스페이스: `<서비스이름>` (예: `redis-db`)
+* 다른 네임스페이스: `<서비스이름>.<네임스페이스>` (예: `redis-db.marketing`)
+* FQDN 전체 경로: `<서비스이름>.<네임스페이스>.svc.cluster.local`
+
+---
+
+## 8. 서비스 3대 포트와 트래픽 흐름
+
+외부 요청이 파드 내부 프로세스까지 도달하는 단계입니다.
+
+```text
+[클라이언트]
+    │
+    ▼ [1] nodePort (30000~32767)
+[워커 노드 물리/가상 IP:nodePort]
+    │
+    ▼ [2] port (예: 80, 8080)
+[Service (ClusterIP:port)]
+    │
+    ▼ [3] targetPort (예: 8080, 6443)
+[Pod (컨테이너 실제 애플리케이션 리스닝 포트)]
+```
+
+### 포트 필드별 정의
+* `nodePort`: 노드 외부 인터페이스에 오픈되는 포트 (30000-32767).
+* `port`: 클러스터 내부에서 Service 가상 IP로 접속할 때 사용하는 포트.
+* `targetPort`: 백엔드 파드 내부 애플리케이션이 수신 대기 중인 실제 포트.
+
+CLI 확인 시:
+```bash
+# port와 nodePort 확인
+kubectl get svc <서비스이름>
+
+# targetPort 확인
+kubectl describe svc <서비스이름>
+```
+
+---
+
+## 9. 라벨 명령형 생성 및 검색
+
+### 1) 파드 생성 시 라벨 부여 문법
+```bash
+# 올바른 문법: 키=값 (등호 사용)
+kubectl run redis --image=redis:alpine --labels="tier=db"
+
+# 복수 라벨 부여
+kubectl run redis --image=redis:alpine --labels="tier=db,env=prod"
+```
+주의: 콜론(`--labels=tier:db`)을 사용하면 문법 오류가 발생합니다.
+
+### 2) 라벨 기반 검색 (`-l`)
+```bash
+# tier=db 라벨이 달린 파드 검색
+kubectl get pods -l tier=db
+
+# 전체 네임스페이스에서 검색
+kubectl get pods -A -l tier=db
+
+# 라벨 목록 전체 표시
+kubectl get pods --show-labels
+
+# 특정 라벨을 컬럼으로 표시
+kubectl get pods -L tier,env
+```
+
+---
+
+## 10. API 리소스 카탈로그 및 네임스페이스 격리 판별
+
+### 1) `kubectl api-resources`
+클러스터가 지원하는 리소스 종류, API 버전, 약어(SHORTNAMES), 네임스페이스 격리 여부를 출력합니다.
+
+```bash
+# 전체 리소스 종류 출력
+kubectl api-resources
+
+# 특정 리소스 확인
+kubectl api-resources | grep -E "services|nodes|deployments|pods"
+
+# 네임스페이스가 없는 클러스터 전역 리소스만 필터링
+kubectl api-resources --namespaced=false
+```
+
+### 2) 네임스페이스 격리(`NAMESPACED`) 구분 기준
+* `true` (네임스페이스 소속): `Pod`, `Service`, `Deployment`, `ReplicaSet`, `ConfigMap`, `Secret`, `PersistentVolumeClaim`
+* `false` (클러스터 전역): `Node`, `PersistentVolume`, `StorageClass`, `Namespace`, `ClusterRole`, `ClusterRoleBinding`
+
+---
+
+## 11. `kubectl explain` 문법 사전과 계층 경로
+
+YAML 필드 정의와 요구 조건을 점(`.`) 표기법으로 탐색합니다.
+
+```text
+pod
+└── spec
+    └── containers
+        └── ports
+```
+
+| 탐색 수준 | 명령어 | 출력 내용 |
+| :--- | :--- | :--- |
+| 리소스 전체 | `kubectl explain pod` | 최상위 필드 (`metadata`, `spec`, `status` 등) |
+| 사양 계층 | `kubectl explain pod.spec` | `spec` 하위 필드 목록 |
+| 컨테이너 | `kubectl explain pod.spec.containers` | 컨테이너 내부 속성 (`image`, `env` 등) |
+| 포트 속성 | `kubectl explain pod.spec.containers.ports` | 포트 상세 필드 (`containerPort` 등) |
+
+---
+
+## 12. `kubectl explain` 필드 데이터 타입(TYPE) 판독
+
+쿠버네티스는 Go 언어로 작성되었으므로 `explain` 결과에는 Go 타입 표기법이 표시됩니다.
+
+### 1) 타입별 매핑 기준
+| `explain` 출력 타입 | 의미 | YAML 매니페스트 작성 형태 |
+| :--- | :--- | :--- |
+| `<string>` | 문자열 | 단일 값 (예: `image: nginx`) |
+| `<integer>` | 정수 | 숫자 입력 (예: `port: 80`, `replicas: 3`) |
+| `<boolean>` | 불리언 | `true` 또는 `false` (예: `hostNetwork: false`) |
+| `<map[string]string>` | 딕셔너리 (키-값) | 들여쓰기 후 `키: 값` (예: `labels:`) |
+| `<Object>` | 단일 구조체 객체 | 들여쓰기 후 세부 필드 정의 (하이픈 없음) |
+| `<[]string>` | 문자열 리스트 | 하이픈(`-`)으로 문자열 나열 |
+| `<[]Container>` | 객체 리스트 | 하이픈(`-`)으로 객체 시작 |
+
+### 2) 기출 검증
+* `pod.spec.containers`: 타입은 `Array`가 아니라 **`<[]Container>`**로 표시됩니다.
+* `deployment.spec.replicas`: 내부 Go 타입(`*int32`) 대신 표준 추상화 명칭인 **`<integer>`**로 표시됩니다.
+
+---
+
+## 13. `kubectl explain --recursive` 옵션 원리 및 트리 탐색
+
+### 1) 기능 정의
+기본 `kubectl explain`은 1단계 하위 필드만 보여줍니다. `--recursive` 플래그를 추가하면 모든 하위/중첩(nested) 필드를 트리 구조로 전개하여 단일 출력으로 표시합니다.
+
+### 2) 실무 활용: Service 포트 필드 트리 확인
+```bash
+kubectl explain service.spec.ports --recursive
+```
+
+출력 결과:
+```text
+KIND:     Service
+VERSION:  v1
+
+RESOURCE: ports <[]ServicePort>
+
+DESCRIPTION:
+    The list of ports that are exposed by this service.
+
+FIELDS:
+   appProtocol	<string>
+   name	<string>
+   nodePort	<integer>
+   port	<integer>
+   protocol	<string>
+   targetPort	<IntOrString>
+```
+
+### 3) `service.spec.ports`와 `pod.spec.hostNetwork` 비교
+* `service.spec.ports` 가용 필드: `appProtocol`, `name`, `nodePort`, `port`, `protocol`, `targetPort`
+* `hostNetwork`: Service 필드가 아니며, `pod.spec.hostNetwork`에 속하는 Pod 레벨 필드입니다.
+
+YAML 작성 비교 예시:
+```yaml
+# Pod 매니페스트: hostNetwork 사용 (노드 네트워크 카드 직접 바인딩)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostnet-pod
+spec:
+  hostNetwork: true       # pod.spec 직속 필드
+  containers:
+  - name: nginx
+    image: nginx
+
+---
+# Service 매니페스트: ports 사용
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-service
+spec:
+  type: NodePort
+  selector:
+    app: web
+  ports:
+  - name: http
+    port: 8080           # 서비스 포트
+    targetPort: 80       # 파드 포트
+    nodePort: 30080      # 노드 포트
+```
+
+### 4) CLI 필드 탐색 팁: recursive와 grep 조합
+필드 소속 여부를 빠르게 확인할 때 grep과 결합합니다:
+```bash
+# service.spec.ports 내에 hostNetwork가 있는지 확인 (결과 없음)
+kubectl explain service.spec.ports --recursive | grep -i hostNetwork
+
+# pod.spec 내에 hostNetwork가 있는지 확인 (존재 확인)
+kubectl explain pod.spec --recursive | grep -i hostNetwork
+```
+
+---
+
+## 14. 리눅스 커널 네트워크 파라미터(sysctl) 설정 영구화
+
+쿠버네티스 노드가 파드 트래픽을 중계하려면 리눅스 커널 수준의 패킷 포워딩과 브리지 방화벽 연동이 활성화되어야 합니다.
+
+### 1) 설정 파라미터
+* `net.ipv4.ip_forward = 1`: 리눅스 노드가 들어온 패킷을 다른 대상(파드)으로 전달하는 라우팅 기능 활성화.
+* `net.bridge.bridge-nf-call-iptables = 1`: 가상 브리지(`cbr0` 등)를 통과하는 패킷이 iptables 방화벽 규칙을 통과하도록 강제.
+
+### 2) 영구 적용 작업 절차
+```bash
+# 1. 설정 파일 작성 (/etc/sysctl.d/ 디렉터리에 conf 파일 생성)
+cat <<EOF | sudo tee /etc/sysctl.d/k8s.conf
+net.ipv4.ip_forward = 1
+net.bridge.bridge-nf-call-iptables = 1
+EOF
+
+# 2. 재부팅 없이 즉시 커널 메모리에 반영
+sudo sysctl --system
+
+# 3. 적용 상태 확인
+sysctl net.ipv4.ip_forward
+sysctl net.bridge.bridge-nf-call-iptables
+```
+
+---
+
+## 15. ServiceAccount, ClusterRole, ClusterRoleBinding 및 파드 연동
+
+파드 내부 애플리케이션이 쿠버네티스 API 서버에 접근하기 위한 RBAC 설정 절차입니다.
+
+### 1) User(사용자) vs ServiceAccount(서비스 계정)
+* `User`: 터미널에서 kubectl을 사용하는 사람 대상 (인증서, OIDC).
+* `ServiceAccount`: 파드 내부 프로세스 대상 (토큰 자동 마운트).
+
+### 2) Role vs ClusterRole
+* `Role`: 특정 네임스페이스 내 자원(Pod, Service 등)에 접근할 때 사용.
+* `ClusterRole`: 네임스페이스에 속하지 않는 클러스터 전역 자원(PersistentVolume, Node 등)에 접근할 때 사용.
+
+### 3) 구성 명령어
+```bash
+# 1. ServiceAccount 생성
+kubectl create serviceaccount pvviewer
+
+# 2. ClusterRole 생성 (PV 목록 조회 권한)
+kubectl create clusterrole pvviewer-role --resource=persistentvolumes --verb=list
+
+# 3. ClusterRoleBinding 생성 (네임스페이스:SA이름 형식 준수)
+kubectl create clusterrolebinding pvviewer-role-binding \
+  --clusterrole=pvviewer-role \
+  --serviceaccount=default:pvviewer
+
+# 4. 파드 생성 및 SA 연결
+kubectl run pvviewer --image=redis --serviceaccount=pvviewer
+```
+
+### 4) 검증 명령어
+```bash
+# SA 및 바인딩 연결 검증
+kubectl describe clusterrolebinding pvviewer-role-binding
+
+# 파드 내부 ServiceAccount 적용 여부 jsonpath 추출
+kubectl get pod pvviewer -o jsonpath='{.spec.serviceAccountName}'
+```
+
+---
+
+## 16. 쿠버네티스 생태계(CNCF) 핵심 플러그인 및 도구 분류 체계
+
+쿠버네티스 순정 상태는 빈 껍데기와 같습니다. 실제로 상용 환경을 구성하려면 각 기능 영역별로 플러그인(애드온)을 설치하여 조립해야 합니다.
+
+### 1) 기능 영역별 분류 총괄표
+
+| 영역 | 공식 인터페이스 명칭 | 대표 도구 | 역할 요약 | 실무 필수도 |
+| :--- | :--- | :--- | :--- | :---: |
+| **네트워크** | **CNI** (Container Network Interface) | Calico, Flannel, Cilium, AWS VPC CNI | 파드에 가상 사설 IP를 부여하고 파드 간 통신 터널 개통 | **필수 (없으면 통신 불가)** |
+| **스토리지** | **CSI** (Container Storage Interface) | Longhorn, AWS EBS CSI, NFS Provisioner | 외장 디스크를 동적으로 생성하여 파드에 연결 | **필수 (DB/상태 저장용)** |
+| **외부 진입** | **Ingress Controller** | Ingress-Nginx, Traefik, Envoy | 단일 IP로 들어오는 도메인(L7)을 파드별로 분배 | **필수 (웹 서비스 노출용)** |
+| **패키지 관리**| - | Helm, Kustomize | 수십 개의 YAML을 묶어서 원클릭 설치 및 버전 관리 | **필수 (배포 표준)** |
+| **지속적 통합**| **CI** (Continuous Integration) | Jenkins, GitHub Actions, GitLab CI | 소스코드 빌드, 테스트, 도커 이미지 생성 및 저장소 푸시 | 환경별 선택 |
+| **지속적 배포**| **CD / GitOps** | ArgoCD, FluxCD | Git의 YAML 변경 사항을 감지하여 클러스터에 자동 반영 | **실무 준필수** |
+| **지표 모니터링**| - | Prometheus, Grafana | CPU/메모리/네트워크 지표 수집 및 시각화 대시보드 | **필수 (운영 감시용)** |
+| **로그 수집** | - | Loki + Promtail, Fluent Bit, OpenTelemetry | 파드 콘솔 출력 로그 수집 및 검색 | **필수 (장애 추적용)** |
+| **서비스 메시**| **Service Mesh** | Istio, Linkerd, Cilium Mesh | 파드 간 통신 암호화(mTLS), 트래픽 라우팅, 분산 추적 | 고급 (대규모 환경) |
+| **보안/인증서**| - | Cert-Manager, Kyverno, Falco | 무료 HTTPS(Let's Encrypt) 자동 갱신 및 보안 규칙 강제 | 준필수 |
+| **오토스케일러**| - | HPA, KEDA, Karpenter | 트래픽 부하에 따라 파드 및 노드 자동 증설 | 실무 준필수 |
+
+---
+
+### 2) 세부 영역별 도구 상세 비교
+
+#### (1) CNI (네트워크 플러그인)
+쿠버네티스를 깔면 파드끼리 통신하는 랜선(가상 인터페이스)이 없습니다. CNI를 깔아야 파드에 `10.244.x.x` 같은 IP가 나옵니다.
+* **Flannel**: 가장 단순함. 패킷만 전달하며 네트워크 보안 정책(NetworkPolicy) 기능 없음.
+* **Calico**: 실무 표준. 강력한 방화벽 규칙(NetworkPolicy) 지원. iptables 기반.
+* **Cilium**: 차세대 표준. eBPF 기반 초고속 패킷 처리, 저부하 서비스 메시 및 관측 기능 통합.
+
+#### (2) Ingress Controller (외부 진입 라우터)
+쿠버네티스의 `Ingress` 리소스는 단순한 규칙(껍데기)일 뿐이며, 실제로 트래픽을 처리하는 소프트웨어 엔진이 백그라운드에 떠 있어야 합니다.
+* **Ingress-Nginx**: 가장 대중적이며 레퍼런스가 많음.
+* **Traefik**: 마이크로서비스 동적 설정 변경에 특화.
+* **AWS Load Balancer Controller**: 클라우드(AWS ALB/NLB)를 쿠버네티스 Ingress와 1:1로 직접 연동.
+
+#### (3) CSI (영구 스토리지 플러그인)
+파드가 죽어도 데이터가 보존되도록 클러스터 외부 디스크를 마운트해 주는 드라이버입니다.
+* **NFS Subdir External Provisioner**: 사내 NAS(NFS 서버)를 PVC로 자동 발급.
+* **Longhorn**: 클라우드가 없는 온프레미스/베어메탈 노드의 로컬 디스크들을 묶어 분산 외장하드로 만들어줌.
+* **AWS EBS / GCP PD CSI**: 클라우드의 블록 스토리지를 파드에 자동 부착.
+
+#### (4) CI / CD 및 GitOps (빌드/배포 자동화)
+* **CI (Jenkins / GitHub Actions)**: "자바/파이썬 소스코드를 컴파일해서 `myapp:v1.0` 도커 이미지로 만들어 도커허브에 올린다."
+* **CD (ArgoCD)**: "깃허브에 있는 `deployment.yaml` 파일의 이미지 버전을 v1.0으로 수정하면, 아르고가 이를 감지하여 실제 쿠버네티스에 `kubectl apply`를 자동으로 실행해 준다."
+
+#### (5) Observability (모니터링 & 로깅)
+* **Prometheus**: 시계열 메트릭(숫자 데이터)을 주기적으로 파드에서 당겨와(Pull) 저장.
+* **Grafana**: 프로메테우스가 모은 숫자를 그래프와 차트로 보여주는 시각화 웹 UI.
+* **Loki**: 로그를 텍스트 전체 인덱싱하지 않고 라벨 기반으로 가볍게 저장하여 그라파나와 연동.
+* **Jaeger**: 마이크로서비스 간에 사용자 요청이 어느 서비스에서 몇 밀리초 지연되었는지 추적(분산 트레이싱).
+
+#### (6) 보안 및 유틸리티
+* **Cert-Manager**: `Let's Encrypt` 무료 SSL 인증서를 자동 발급받고 90일마다 만료 전에 자동 갱신.
+* **Karpenter**: 노드가 부족할 때 AWS EC2 인스턴스를 수 초 만에 가장 저렴한 사양으로 자동 프로비저닝.
+
+---
+
+## 17. 컨트롤 플레인 장애 트러블슈팅: 파드 Pending 상태와 이벤트(Events) <none> 판독법
+
+### 1) 'inspect' 명령어에 대한 오해 해소
+* **`kubectl inspect`라는 명령어는 쿠버네티스에 존재하지 않습니다.**
+* 문제 지문의 `Inspect the environment...`는 명령어가 아니라 **"환경을 점검(조사)하라"는 일반 영어 동사**입니다.
+* 쿠버네티스에서 상태를 조사(Inspect)할 때 실제로 사용하는 명령어는 다음과 같습니다:
+  * 컴포넌트 실행 여부 확인: `kubectl get pods -n kube-system`
+  * 상세 상태 및 이벤트 확인: `kubectl describe <리소스> <이름>`
+  * 컨테이너 로그 확인: `kubectl logs <파드명> -n kube-system`
+  * 원본 설정 확인: `kubectl get <리소스> <이름> -o yaml`
+
+---
+
+### 2) 파드 `Pending` 상태 발생 시 이벤트(Events) 유무에 따른 원인 진단
+
+파드가 실행되지 못하고 `Pending` 상태에 머물러 있을 때, `kubectl describe pod <파드명>` 맨 아래 `Events` 섹션을 확인하여 1초 만에 원인을 분류합니다.
+
+| `Events` 출력 형태 | 실제 원인 | 세부 동작 원리 |
+| :--- | :--- | :--- |
+| **`Events: <none>` (완전 빈칸)** | **`No Scheduler Present` (스케줄러 미동작/부재)** | 스케줄러 프로세스가 꺼져 있어 파드를 심사한 주체 자체가 없음. 탈락 사유를 이벤트에 적어줄 컴포넌트가 없으므로 공백으로 남음. |
+| `Warning FailedScheduling` (노드 부족) | `No nodes available` | 스케줄러가 정상 작동하며 노드를 검사했으나, CPU/메모리가 꽉 차서 스케줄러가 직접 `insufficient cpu/memory` 이벤트를 기록함. |
+| `Warning FailedScheduling` (Taint 불일치) | `Taints & Tolerations` | 스케줄러가 정상 작동했으나, 노드의 Taint 조건을 파드가 만족하지 못해 스케줄러가 직접 `untolerated taint` 이벤트를 기록함. |
+
+---
+
+### 3) 컨트롤 플레인 점검 실전 명령어 절차
+
+파드가 `Pending`이고 `Events: <none>`일 때 수행하는 표준 점검 절차:
+
+```bash
+# 1. 컨트롤 플레인 핵심 컴포넌트 상태 확인
+kubectl get pods -n kube-system
+
+# 정상 클러스터 기준 반드시 떠 있어야 하는 4대 컴포넌트:
+# - kube-apiserver-<노드명>
+# - etcd-<노드명>
+# - kube-controller-manager-<노드명>
+# - kube-scheduler-<노드명>  <-- 이 파드가 없거나 CrashLoopBackOff면 스케줄링 전면 중단
+
+# 2. 정적 파드(Static Pod) 매니페스트 디렉터리 확인 (스케줄러가 꺼진 원인 확인)
+ls -l /etc/kubernetes/manifests/
+# kube-scheduler.yaml 파일이 다른 곳으로 이동되었거나 파일 내부 설정 오류 여부 점검
+```
+
+---
+
+## 18. 수동 스케줄링(Manual Scheduling): 스케줄러 없이 파드 배치하기
+
+스케줄러(`kube-scheduler`)가 고장 났거나 의도적으로 스케줄러를 거치지 않고 특정 노드에 파드를 직접 꽂아야 할 때 사용하는 기법입니다.
+
+### 1) 수동 스케줄링의 핵심 필드: `spec.nodeName`
+* 일반적인 상황: YAML에 노드 이름을 적지 않으면 스케줄러가 노드를 골라 `nodeName` 필드를 사후에 채워 넣습니다.
+* 수동 스케줄링: 사람이 YAML을 작성할 때 **`spec.nodeName: <노드명>`**을 처음부터 직접 명시합니다.
+* 동작 원리: `spec.nodeName`이 이미 채워져 있는 파드는 스케줄러를 완전히 건너뛰며, 해당 노드의 `kubelet`이 즉시 파드를 감지하여 실행합니다.
+
+---
+
+### 2) 파드 불변성 제약과 재배포 절차
+이미 생성된 파드의 `spec.nodeName`은 실시간 수정(`kubectl edit`)이 불가능합니다. 따라서 **기존 파드를 삭제하고 재생성**해야 합니다.
+
+#### YAML 수정 예시 (`nginx.yaml`)
+`spec` 바로 아래에 `nodeName: node01`을 추가합니다:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx
+spec:
+  nodeName: node01       # 수동 스케줄링 지정 (containers와 동일한 들여쓰기)
+  containers:
+  - image: nginx
+    name: nginx
+```
+
+#### 터미널 실행 명령어
+```bash
+# 방법 A: replace --force로 한 번에 강제 삭제 및 재생성
+kubectl replace --force -f nginx.yaml
+
+# 방법 B: 수동 삭제 후 재생성
+kubectl delete pod nginx
+kubectl apply -f nginx.yaml
+```
+
+---
+
+### 3) 정상 배치 검증 명령어
+```bash
+# -o wide 옵션으로 NODE 컬럼 확인
+kubectl get pod nginx -o wide
+
+# 기대 출력:
+# NAME    READY   STATUS    RESTARTS   AGE   IP           NODE     NOMINATED NODE   READINESS GATES
+# nginx   1/1     Running   0          5s    10.244.1.2   node01   <none>           <none>
+```
+
+---
+
+### 4) `nodeName` vs `nodeSelector` 비교 (시험 필수 함정)
+
+| 구분 | `spec.nodeName` (수동 스케줄링) | `spec.nodeSelector` (라벨 기반 스케줄링) |
+| :--- | :--- | :--- |
+| **작동 원리** | 노드의 실제 호스트 이름(`node01`)을 직접 하드코딩 | 노드에 붙은 라벨(`disk=ssd`)을 기반으로 조건 매칭 |
+| **스케줄러 필요 여부** | **불필요 (스케줄러 꺼져 있어도 작동)** | **필수 (스케줄러가 켜져 있어야 라벨을 검사함)** |
+| **현재 문제 상황 적용** | 스케줄러가 없으므로 `nodeName`만 유일하게 동작 | 스케줄러가 죽어있으면 영원히 `Pending` 상태로 남음 |
+| **YAML 작성 예시** | `spec:`<br>&nbsp;&nbsp;`nodeName: node01` | `spec:`<br>&nbsp;&nbsp;`nodeSelector:`<br>&nbsp;&nbsp;&nbsp;&nbsp;`tier: backend` |
+
+---
+
+## 19. Taints(테인트)와 Tolerations(톨러레이션) 완전 정복
+
+쿠버네티스에서 특정 노드에 아무 파드나 마구잡이로 올라가지 못하도록 **"접근을 밀어내고 통제하는 보안/격리 장치"**입니다.
+
+### 1) 모기약 스프레이와 방독면 비유
+* **Taint (오염 / 모기약 스프레이)**:
+  * **노드(Node)**에 뿌려둡니다.
+  * "이 노드에는 모기약(`spray=mortein`)을 쳐뒀으니, 일반 파드들은 절대 들어오지 마라!"
+* **Toleration (내성 / 방독면)**:
+  * **파드(Pod)**에 장착합니다.
+  * "나는 이 모기약(`spray=mortein`)에 대한 내성이 있어서 약 냄새를 견딜 수 있다."
+  * 오직 방독면(Toleration)을 장착한 파드만 Taint가 묻어있는 노드에 들어갈 수 있습니다.
+* **주의**: Toleration은 노드로 파드를 끌어당기는 자석이 아니라, **"거부당하지 않고 입장할 수 있는 출입증"**일 뿐입니다.
+
+---
+
+### 2) 3대 Effect(효과)의 차이
+모기약 스프레이를 칠 때 어떤 강도로 쫓아낼 것인가를 결정합니다.
+
+| Effect 명칭 | 행동 방식 | 비유 |
+| :--- | :--- | :--- |
+| **`NoSchedule`** | 방독면이 없는 신규 파드는 **절대 배치하지 않음** | 이미 들어와서 살고 있는 파드는 쫓아내지 않고 둠 |
+| **`PreferNoSchedule`** | 웬만하면 배치하지 않음 (소프트한 제한) | 다른 노드가 꽉 차서 갈 데가 정 없으면 배치 허용 |
+| **`NoExecute`** | 신규 파드 거부 + **이미 살고 있던 파드까지 즉시 추방(Evict)** | 지금 당장 전부 밖으로 쫓아냄 |
+
+---
+
+### 3) 실전 CLI 명령어 공식
+
+#### 1. 테인트 부여 (이번 문제 정답)
+문법 공식: `kubectl taint nodes <노드명> <키>=<값>:<이펙트>`
+```bash
+kubectl taint nodes node01 spray=mortein:NoSchedule
+```
+* `spray`: 키(Key)
+* `mortein`: 값(Value)
+* `NoSchedule`: 이펙트(Effect)
+* **구분 기호**: 키와 값 사이는 `=`, 값과 이펙트 사이는 콜론(`:`)을 사용합니다.
+
+#### 2. 테인트 확인
+```bash
+kubectl describe node node01 | grep -i taint
+# 출력: Taints: spray=mortein:NoSchedule
+```
+
+#### 3. 테인트 삭제 (오타 났을 때 또는 마스터 노드 테인트 해제)
+부여했던 명령어 맨 끝에 **빼기표(`-`)**만 붙이면 테인트가 즉시 제거됩니다:
+```bash
+# 일반 노드 테인트 삭제 예시
+kubectl taint nodes node01 spray=mortein:NoSchedule-
+
+# 마스터 노드(controlplane)의 기본 NoSchedule 테인트 해제 예시 (Question 10 정답)
+kubectl taint nodes controlplane node-role.kubernetes.io/control-plane:NoSchedule-
+# 또는 키 전체 삭제: kubectl taint nodes controlplane node-role.kubernetes.io/control-plane-
+```
+* **마스터 노드 테인트를 푸는 이유**: 노드가 1대뿐인 싱글 노드 클러스터나 테스트 환경에서는 마스터 노드에도 일반 업무용 파드가 올라갈 수 있도록 마스터의 기본 테인트를 해제해야 합니다.
+
+
+---
+
+### 4) 파드에 방독면(Toleration)을 씌우는 YAML 작성법
+
+노드에 뿌려진 테인트(`spray=mortein:NoSchedule`)를 뚫고 들어가려면 파드의 `spec` 블록에 `tolerations`를 작성합니다:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mosquito-pod
+spec:
+  tolerations:
+  - key: "spray"
+    operator: "Equal"
+    value: "mortein"
+    effect: "NoSchedule"
+  containers:
+  - name: nginx
+    image: nginx
+```
+
+* `operator: "Equal"`: 키와 값이 정확히 일치해야 입장 허용.
+* `operator: "Exists"`: 값(value)과 상관없이 해당 키(`spray`)의 테인트가 걸려있기만 하면 무조건 입장 허용 (`value` 필드 생략 가능).
+* `operator` 필드를 생략하면 기본값으로 `"Equal"`이 자동 적용됩니다.
+
+#### Toleration의 4대 실전 변형 패턴
+| 패턴 유형 | YAML 작성 형태 | 설명 |
+| :--- | :--- | :--- |
+| **1. 표준 완전 일치** | `key: "spray"`<br>`operator: "Equal"`<br>`value: "mortein"`<br>`effect: "NoSchedule"` | 키, 값, 이펙트가 노드의 테인트와 100% 일치할 때만 허용 |
+| **2. 값 무시 (키 일치)** | `key: "spray"`<br>`operator: "Exists"`<br>`effect: "NoSchedule"` | 값이 무엇이든 `spray` 키의 NoSchedule 테인트는 무조건 통과 |
+| **3. 이펙트 무시** | `key: "spray"`<br>`operator: "Exists"` | `effect`를 생략하면 NoSchedule, NoExecute 등 모든 효과를 통과 |
+| **4. 전체 만능 통과 (Master)**| `operator: "Exists"` | `key`, `value`, `effect` 전부 생략. **클러스터 내 모든 테인트를 무시**하고 어디든 들어갈 수 있는 마스터키 (DaemonSet 필수 컴포넌트에서 사용) |
+| **5. 추방 지연 타이머** | `effect: "NoExecute"`<br>`tolerationSeconds: 300` | 노드가 고장(`NotReady`)나도 즉시 쫓겨나지 않고 300초(5분) 동안 버티다가 나감 |
+
+---
+
+### 5) 템플릿의 `resources: {}` 필드 삭제 기준 및 실제 문법
+
+#### (1) 삭제 기준 (시험 실전 팁)
+* **결론**: **삭제하지 않고 그대로 둬도 100% 정상 작동하며 에러가 나지 않습니다.**
+* **이유**: `resources: {}`는 "빈 딕셔너리(설정값 없음)"를 의미하므로 쿠버네티스가 무시합니다.
+* **실전 원칙**:
+  * 공부할 때는 깔끔한 YAML 구조를 위해 지우는 것을 권장하지만, **시간이 촉박한 실기 시험(CKA)에서는 굳이 지우느라 시간을 낭비할 필요 없이 그대로 두고 요구 조건(`tolerations`)만 추가**하는 것이 훨씬 효율적입니다.
+
+#### (2) `resources`에 실제 값을 넣어야 할 때의 문법
+문제에서 CPU나 메모리 제한을 요구할 때는 빈 괄호(`{}`)를 지우고 다음과 같이 작성합니다:
+
+```yaml
+spec:
+  containers:
+  - name: my-app
+    image: nginx
+    resources:
+      requests:          # 최소 보장 요구량 (스케줄링 기준)
+        memory: "64Mi"   # 메가바이트 (MiB)
+        cpu: "250m"      # 밀리코어 (0.25 코어)
+      limits:            # 최대 사용 상한선 (초과 시 OOMKill/스로틀링)
+        memory: "128Mi"
+        cpu: "500m"      # 0.5 코어
+```
+
+* **단위 기준**:
+  * `cpu`: `1000m` = 1 CPU 코어. 따라서 `250m`는 0.25 코어(25%).
+  * `memory`: `Mi` (Mebibyte, $2^{20}$ 바이트), `Gi` (Gibibyte, $2^{30}$ 바이트) 단위를 표준으로 사용.
+
+---
+
+## 20. Node Affinity(노드 어피니티) 완전 정복
+
+`Node Affinity`는 **`nodeSelector`의 상위 호환(고급 자석)** 기능입니다. 파드를 특정 라벨이 붙은 노드로 끌어당겨 배치할 때 사용합니다.
+
+### 1) `nodeSelector` vs `Node Affinity` 차이
+* **`nodeSelector`**: 단순 일치(`color: blue`)만 가능.
+* **`Node Affinity`**: `In`(목록 중 하나), `NotIn`(제외), `Exists`(키 존재 여부) 같은 조건식과 **필수(Hard) / 선호(Soft)** 강도를 조절할 수 있음.
+
+---
+
+### 2) 긴 옵션 이름 해부하기 (외우지 않고 읽는 법)
+
+| 옵션명 | 앞부분 (배치 시점) | 뒷부분 (실행 중) | 의미 |
+| :--- | :--- | :--- | :--- |
+| **`requiredDuringSchedulingIgnoredDuringExecution`** | `requiredDuringScheduling`<br>(배치할 때 **필수**) | `IgnoredDuringExecution`<br>(실행 중 라벨 변경은 **무시**) | **Hard 규칙**: 조건에 맞는 노드가 없으면 배치하지 않고 `Pending` 대기. 일단 뜬 파드는 나중에 노드 라벨이 지워져도 쫓아내지 않음. |
+| **`preferredDuringSchedulingIgnoredDuringExecution`** | `preferredDuringScheduling`<br>(배치할 때 **선호**) | `IgnoredDuringExecution`<br>(실행 중 라벨 변경은 **무시**) | **Soft 규칙**: 조건에 맞는 노드로 최대한 보내보되, 없으면 다른 노드라도 배치함. |
+
+---
+
+### 3) 실전 Deployment YAML 작성 위치 및 구조
+
+`affinity`는 파드의 배치 규칙이므로, Deployment에서는 **`spec.template.spec`** 아래(`containers:`와 동일한 세로 라인)에 작성합니다:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blue
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: blue
+  template:
+    metadata:
+      labels:
+        app: blue
+    spec:
+      affinity:                                             # containers와 같은 들여쓰기
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: color
+                operator: In
+                values:
+                - blue
+      containers:
+      - image: nginx
+        name: nginx
+```
+
+* **노드 라벨 부여 CLI 치트키**: `kubectl label nodes node01 color=blue`
+* **시험장 팁**: 6단계 들여쓰기를 외우지 말고, 공식 문서에서 `Node Affinity`를 검색해 `affinity:` 블록을 복사해서 붙여넣은 뒤 `key`, `operator`, `values`만 수정합니다.
+
+---
+
+### 4) Taint/Toleration vs Node Affinity 결정적 차이 (VIP 룸 비유)
+
+두 기능은 **힘의 방향이 정반대**입니다. 비싼 GPU가 달린 **VIP 전용 방(노드)**을 예로 들면 완벽히 구분됩니다.
+
+* **상황**: 일반 방 2개, VIP 방 1개가 있고, 일반 손님(일반 파드)과 VIP 손님(AI 파드)이 존재함.
+
+1. **Node Affinity(자석)만 썼을 때**:
+   * VIP 손님에게 자석을 달아 VIP 방으로 **끌어당김**.
+   * **한계**: 일반 손님이 VIP 방에 마구잡이로 들어오는 것은 막지 못함.
+2. **Taint & Toleration(출입금지 + 출입증)만 썼을 때**:
+   * VIP 방에 Taint를 걸어 일반 손님을 **밀어내고**, VIP 손님에게 Toleration(출입증)을 줌.
+   * **한계**: VIP 손님이 VIP 방에 들어갈 자격은 얻었지만, 굳이 VIP 방에 안 가고 일반 방으로 가버리는 것은 막지 못함.
+3. **실무 정석 (둘 다 조합)**:
+   * **Taint/Toleration**으로 일반 파드의 VIP 방 출입을 막고 + **Node Affinity**로 VIP 파드를 VIP 방으로 끌어당기면, **오직 VIP 파드만 VIP 방을 단독 사용**하게 됨.
+
+| 구분 | 힘의 방향 | 역할 | 설정 위치 | 한계점 |
+| :--- | :---: | :--- | :--- | :--- |
+| **Taint & Toleration** | **밀어내기 (방어)** | 자격 없는 파드가 노드에 **못 오게 막음** | 노드(Taint) + 파드(Toleration) | 자격 있는 파드가 다른 노드로 가는 건 못 막음 |
+| **Node Affinity** | **끌어당기기 (유도)** | 파드가 특정 노드로 **꼭 가게 만듦** | 노드(Label) + 파드(Affinity) | 다른 일반 파드가 그 노드에 오는 건 못 막음 |
+
+---
+
+### 5) 실전 기출 비교: `operator: In` vs `operator: Exists` (마스터 노드 배치)
+
+마스터 노드(`controlplane`)에는 기본적으로 **`node-role.kubernetes.io/control-plane=""`** 처럼 **값(Value)이 비어있는 라벨**이 붙어 있습니다. 값이 없는 라벨을 대상으로 Node Affinity를 걸 때는 `In` 대신 **`operator: Exists`**를 사용하며 **`values:` 줄을 생략**해야 합니다.
+
+* **요구사항 (Question 8)**:
+  * Deployment 이름: `red`, 이미지: `nginx`, 복제본: `2`
+  * `controlplane` 노드에만 배치 (`requiredDuringSchedulingIgnoredDuringExecution`)
+  * 라벨 키: `node-role.kubernetes.io/control-plane`, 연산자: `Exists`
+
+#### 생성 절차 및 완성 YAML (`red.yaml`)
+```bash
+# 1. 기본 템플릿 추출
+kubectl create deployment red --image=nginx --replicas=2 --dry-run=client -o yaml > red.yaml
+```
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: red
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: red
+  template:
+    metadata:
+      labels:
+        app: red
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists     # Exists 사용 시 values 필드를 절대 적지 않음
+      containers:
+      - image: nginx
+        name: nginx
+```
+
+```bash
+# 2. 배포 및 배치 확인
+kubectl apply -f red.yaml
+kubectl get pods -l app=red -o wide
+# 두 파드 모두 NODE가 controlplane으로 표시되면 성공
+```
+
+---
+
+## 21. DaemonSet(데몬셋) 완전 정복
+
+### 1) 개념과 현실 비유: 건물 각 방마다 달리는 '화재 경보기'
+* **Deployment / ReplicaSet**:
+  * "클러스터 전체에 웹서버 파드 3개 띄워줘." (어느 노드에 몰리든 상관없이 총 개수 3개만 맞춤)
+* **DaemonSet**:
+  * **"클러스터에 있는 모든 노드(서버)마다 무조건 파드를 딱 1개씩만 띄워줘."**
+  * **비유**: 아파트의 **모든 방(노드)마다 1개씩 필수로 설치하는 화재 경보기/CCTV**.
+    * 새 노드(방)가 추가되면 사람이 명령하지 않아도 DaemonSet이 감지하여 새 노드에 자동으로 파드 1개를 생성합니다.
+    * 노드가 클러스터에서 제거되면 해당 노드의 파드도 자동으로 사라집니다.
+
+---
+
+### 2) 실무 용도 (모든 서버에 꼭 1개씩 필요한 에이전트)
+| 용도 | 대표 도구 | 왜 DaemonSet이어야 하는가? |
+| :--- | :--- | :--- |
+| **네트워크 (CNI)** | `kube-proxy`, `flannel`, `calico`, `cilium` | 모든 서버마다 가상 네트워크 랜선을 깔아야 파드 통신이 가능하므로 |
+| **로그 수집** | `fluentd`, `promtail` | 각 서버 로컬 디스크(`/var/log`)에 쌓인 로그 파일을 직접 긁어모아야 하므로 |
+| **노드 모니터링** | `node-exporter` | 각 서버 하드웨어의 CPU, 메모리, 디스크 온도 지표를 수집해야 하므로 |
+
+---
+
+### 3) Deployment vs DaemonSet 구조 비교
+
+| 비교 항목 | Deployment | DaemonSet |
+| :--- | :--- | :--- |
+| `apiVersion` | `apps/v1` | `apps/v1` |
+| `replicas` 필드 | **필수** (원하는 복제본 수 지정) | **존재하지 않음** (노드 수 = 파드 수) |
+| `strategy` 필드 | `RollingUpdate` / `Recreate` | `updateStrategy` 필드 사용 (작성 시 `strategy` 제거) |
+| 마스터 노드 실행 | Taint가 있으면 실행 안 됨 | 기본적으로 Taint 있으면 안 됨 (마스터에도 띄우려면 `tolerations` 필요) |
+
+---
+
+### 4) YAML 생성 실전 치트키 (5초 완성법)
+
+`kubectl create daemonset`이라는 명령어는 쿠버네티스에 존재하지 않습니다. 대신 Deployment 템플릿을 뽑아서 3줄만 고치면 됩니다.
+
+```bash
+# 1. Deployment 템플릿 추출
+kubectl create deployment my-ds --image=nginx --dry-run=client -o yaml > ds.yaml
+```
+
+`vi ds.yaml`로 열어서 **딱 3곳만 수정/삭제**합니다:
+```yaml
+apiVersion: apps/v1
+kind: DaemonSet            # [수정 1] Deployment -> DaemonSet 으로 변경
+metadata:
+  name: my-ds
+  namespace: kube-system   # (문제에서 특정 네임스페이스 요구 시 추가)
+spec:
+  # replicas: 1            # [삭제 2] replicas 줄 삭제 (에러 방지 필수)
+  selector:
+    matchLabels:
+      app: my-ds
+  # strategy: {}           # [삭제 3] strategy 줄 삭제 (에러 방지 필수)
+  template:
+    metadata:
+      labels:
+        app: my-ds
+    spec:
+      containers:
+      - image: nginx
+        name: nginx
+```
+
+```bash
+# 2. 배포 및 전체 노드 배치 확인
+kubectl apply -f ds.yaml
+kubectl get daemonset      # (단축어: kubectl get ds)
+kubectl get pods -o wide   # 각 노드마다 1개씩 떴는지 NODE 컬럼 확인
+```
+
+---
+
+### 5) 클러스터 기본 컴포넌트별 컨트롤러 구분 (`kube-system` / `kube-flannel`)
+
+`kubectl get ds -A`를 실행하면 클러스터 내부에서 어떤 컴포넌트가 DaemonSet으로 관리되는지 확인할 수 있습니다.
+
+| 컴포넌트 | 관리 주체 (종류) | 이유 |
+| :--- | :--- | :--- |
+| **`kube-flannel-ds`**, **`kube-proxy`** | **DaemonSet** | 모든 노드(마스터+워커)마다 1개씩 떠서 네트워크와 IP 라우팅을 담당해야 하므로 |
+| **`coredns`** | **Deployment** | 모든 노드에 있을 필요 없이 클러스터 전체에 2개(replicas) 정도만 분산되어 DNS 질의를 처리하면 되므로 |
+| **`etcd`**, **`kube-apiserver`**, **`kube-scheduler`**, **`kube-controller-manager`** | **Static Pod** (정적 파드) | 마스터 노드(`/etc/kubernetes/manifests/`)에만 1개씩 고정으로 뜨는 컨트롤 플레인 엔진이므로 |
+
+### 6) DaemonSet 실전 생성 시 주의점
+* `metadata.name`과 `spec.selector.matchLabels`는 달라도 상관없으나, **`spec.selector.matchLabels`와 `spec.template.metadata.labels`는 반드시 100% 일치**해야 함.
+* 공식 문서에서 DaemonSet 예제를 복사할 때는 `tolerations`, `volumeMounts` 등의 부가 설정을 억지로 지우지 말고, 문제에서 요구하는 `name`, `namespace`, `image` 등 필수 항목만 수정해서 바로 배포하는 것이 안전함.
+
+---
+
+## 22. Static Pod(정적 파드) 완전 정복
+
+### 1) 오해 주의: "Static IP"가 아님!
+* Static Pod는 IP를 고정하는 파드가 **아닙니다**.
+* **Static(정적)의 의미**: API 서버나 스케줄러의 도움을 받지 않고, **특정 노드의 `kubelet`이 로컬 폴더에 고정된 YAML 파일을 직접 읽어서 혼자 실행·관리하는 파드**라는 뜻입니다.
+
+### 2) 왜 존재하는가? (닭과 달걀 문제 해결)
+* 클러스터가 처음 부팅될 때는 `kube-apiserver`, `etcd`, `kube-scheduler`가 아직 안 떠 있습니다.
+* API 서버가 없는데 어떻게 API 서버를 파드로 띄울 수 있을까요?
+* 그래서 노드의 리눅스 서비스인 **`kubelet`**이 지정된 로컬 디렉터리(기본값: **`/etc/kubernetes/manifests/`**)를 감시하다가, 그 안에 있는 YAML 파일들을 API 서버 없이 직접 컨테이너로 띄워버립니다.
+
+### 3) Static Pod를 1초 만에 구별하는 3가지 방법
+`kubectl get static pods` 같은 명령어는 존재하지 않으며, 일반 `kubectl get pods -A` 안에서 다음 3가지 단서로 찾습니다:
+
+1. **이름 끝자리 패턴 (`-<노드명>`)**:
+   * `kubelet`이 정적 파드를 띄울 때는 파드 이름 뒤에 자동으로 **`-<자기노드이름>`**을 붙여서 API 서버에 보고(Mirror Pod)합니다.
+   * 예: `etcd-controlplane`, `kube-apiserver-controlplane`, `kube-controller-manager-controlplane`, `kube-scheduler-controlplane`
+2. **`describe`의 `Controlled By` 확인**:
+   * `kubectl describe pod <파드명> -n kube-system` 실행 시 `Controlled By: Node/controlplane`처럼 ReplicaSet이나 DaemonSet이 아닌 **Node**가 직접 관리하는 것으로 표시됩니다.
+3. **실제 매니페스트 폴더 확인**:
+   * 노드 터미널에서 `ls /etc/kubernetes/manifests/`를 실행하면 해당 노드에 띄워진 정적 파드 YAML 파일 목록이 그대로 보입니다.
+
+### 4) Static Pod 생성 및 삭제 규칙 (주의사항)
+* **생성 (`apply` 불필요)**: `/etc/kubernetes/manifests/` 폴더 안에 YAML 파일을 저장하기만 하면 `kubelet`이 감시하다가 즉시 실행합니다.
+  ```bash
+  kubectl run static-busybox --image=busybox --dry-run=client -o yaml --command -- sleep 1000 > /etc/kubernetes/manifests/static-busybox.yaml
+  ```
+* **삭제 (`delete`로 안 지워짐)**: `kubectl delete pod`로 삭제해도 폴더에 파일이 남아있는 한 `kubelet`이 즉시 다시 살려냅니다. **폴더 내 원본 파일을 삭제(`rm`)**해야 파드도 함께 종료됩니다.
+  ```bash
+  rm /etc/kubernetes/manifests/static-busybox.yaml
+  ```
+* **수정 (`kubectl edit` 금지 & 30초 대기)**:
+  * Static Pod는 `kubectl edit pod`으로 수정할 수 없으며, 반드시 `/etc/kubernetes/manifests/` 안의 원본 YAML 파일을 직접 편집해야 합니다.
+  * `busybox`의 `sleep` 프로세스처럼 종료 신호(`SIGTERM`)를 무시하는 컨테이너는 강제 종료 유예 시간(30초)이 끝날 때까지 교체가 지연되므로, 수정 후 **`kubectl get pods -w`**로 새 파드가 뜰 때까지 30~40초간 기다린 뒤 확인해야 합니다.
+* **백업 파일 보관 절대 금지 (`manifests/` 폴더 내 `.bak` 생성 금지)**:
+  * `kubelet`은 `/etc/kubernetes/manifests/` 폴더 안의 확장자를 가리지 않고 **모든 파일을 파드로 읽어 들입니다**.
+  * 이 폴더 안에 `static-busybox.yaml.bak` 같은 백업 파일을 두면 이전 이미지의 파드가 계속 실행되거나 충돌이 발생합니다. 백업 파일은 반드시 **`/root/` 등 외부 폴더**에 보관해야 합니다.
+
+### 5) 커스텀 Static Pod 경로 역추적 4단계 (다른 노드에 숨겨진 경우)
+노드의 정적 파드 감시 폴더가 기본 경로(`/etc/kubernetes/manifests`)가 아닌 다른 폴더로 변경되어 있을 때 추적하는 표준 절차입니다.
+
+```bash
+# 1단계: 파드가 실행 중인 노드 이름 확인 (예: node01)
+kubectl get pods -A -o wide | grep static-greenbox
+
+# 2단계: 해당 노드로 SSH 원격 접속
+ssh node01
+
+# 3단계: 실행 중인 kubelet 프로세스의 설정 파일(--config=) 위치 확인
+ps -ef | grep /usr/bin/kubelet
+# 출력 중 "--config=/var/lib/kubelet/config.yaml" 경로 확인
+
+# 4단계: 설정 파일 안에서 실제 staticPodPath 경로 검색 및 파일 삭제
+grep -i staticpod /var/lib/kubelet/config.yaml
+# 출력 예: staticPodPath: /etc/just-to-mess-with-you
+
+rm -rf /etc/just-to-mess-with-you/greenbox.yaml
+exit   # controlplane으로 복귀
+```
+
+* **역할 구분**:
+  * `/var/lib/kubelet/config.yaml`: `kubelet` 프로그램의 **환경설정 파일 (매뉴얼)**
+  * `/etc/kubernetes/manifests/` (또는 `staticPodPath` 경로): 실제 파드 YAML을 두는 **감시 폴더**
+
+### 6) 표준 클러스터(`kubeadm`) vs 경량 클러스터(`k3s`) 데몬 구조 차이
+| 구분 | 표준 쿠버네티스 (`kubeadm`) | 경량 쿠버네티스 (`k3s`) |
+| :--- | :--- | :--- |
+| **서비스 구조** | `kubelet`이 독립 리눅스 서비스로 실행되며, 컨트롤 플레인 컴포넌트가 Static Pod로 분리됨 | `kubelet`, `apiserver`, `scheduler`, `etcd`가 단일 통합 바이너리(`k3s`) 안에서 실행됨 |
+| **상태 확인 명령어** | `systemctl status kubelet` | `systemctl status k3s` |
+| **Static Pod 사용** | 기본 컨트롤 플레인 구성에 사용됨 | 사용하지 않음 (단일 바이너리 내부 실행) |
+
+
+
+---
+
+## 23. CLI 필수 문법: `--command --` 및 리다이렉션(`>` vs `>>`)
+
+### 1) `kubectl run`에서 `--command --` 사용 규칙
+* **`--command`**: 컨테이너의 기본 실행 명령(command)을 덮어쓰겠다는 플래그 (철자 `m` 2개 주의).
+* **`--` (구분선)**: **"여기서부터는 `kubectl` 옵션이 아니라 컨테이너 안에서 실행할 명령어다"**라는 경계선.
+* **순서 규칙**: `--dry-run=client -o yaml` 같은 `kubectl` 자체 옵션은 **반드시 `--` 앞**에 적어야 합니다.
+* **`--command` 유무의 차이**:
+  * `--command -- sleep 1000` ➔ YAML에 `command: ["sleep", "1000"]` 생성
+  * `-- sleep 1000` (`--command` 생략) ➔ YAML에 `args: ["sleep", "1000"]` 생성
+
+### 2) 리눅스 리다이렉션 `>` vs `>>` 차이
+| 기호 | 동작 방식 | 특징 및 주의사항 | 실전 용도 |
+| :---: | :--- | :--- | :--- |
+| **`>`** | **덮어쓰기 (Overwrite)** | 기존 파일 내용을 **싹 지우고** 새로 씀 (파일 없으면 생성) | YAML 파일 생성 (`> pod.yaml`) |
+| **`>>`** | **이어쓰기 (Append)** | 기존 파일 내용 **맨 아래에 추가**함 | 로그 기록, 설정 파일 끝에 1줄 추가 |
+
+---
+
+## 24. 컨테이너 실행 제어: `command` vs `args` 및 `/bin/sh -c` 사용 기준
+
+### 1) 도커(Docker)와 쿠버네티스 필드 1:1 대응
+| 도커(Dockerfile) | 쿠버네티스(Pod YAML) | 역할 | 예시 |
+| :--- | :--- | :--- | :--- |
+| **`ENTRYPOINT`** | **`command`** | 실행할 **프로그램 본체** | `["sleep"]`, `["/bin/sh"]`, `["python"]` |
+| **`CMD`** | **`args`** | 프로그램에 전달할 **인자(Arguments, 재료/옵션)** | `["5000"]`, `["-c", "echo hi"]` |
+
+* **`Dockerfile` 내 명령어 실행 시점 구분**:
+  * `FROM`, `RUN`, `COPY`: 도커 이미지를 **만들 때(빌드 시점)** 실행되는 준비 작업 (예: `RUN pip install flask`).
+  * `ENTRYPOINT` + `CMD`: 만들어진 이미지로 컨테이너를 **실제 실행할 때(런타임)** 자동으로 돌아가는 **기본값(Default)** (예: `ENTRYPOINT ["python", "app.py"]` + `CMD ["--color", "red"]` ➔ 쿠버네티스 YAML에서 `command`나 `args`를 따로 적지 않으면 기본값인 `red`로 실행되고, YAML에 `args`를 적어주면 그 값으로 덮어씀).
+
+* **`args`는 필수인가?**
+  * **`args`는 선택 사항입니다.** `command: ["sleep", "5000"]`처럼 `command` 안에 프로그램과 인자를 한꺼번에 적어버리면 `args`는 생략해도 됩니다.
+  * 반대로 이미지 자체에 `ENTRYPOINT`가 이미 박혀 있을 때, 프로그램은 그대로 두고 뒤에 붙는 숫자/옵션만 바꾸고 싶을 때는 `command` 없이 **`args`만** 작성합니다.
+* **주의 (들여쓰기 및 문자열 따옴표 규칙)**:
+  * `command`와 `args`는 `image:`와 같은 세로 열(컨테이너 내부 속성)에 맞춰 적어야 합니다.
+  * 타입이 문자열 배열(`[]string`)이므로 **숫자(`"5000"`)도 반드시 큰따옴표(`"`)로 감싸고**, 띄어쓰기 단위로 쉼표로 분리해야 합니다.
+
+---
+
+### 2) YAML 작성 가능한 모든 패턴 총정리 (`sleep 5000` 기준)
+
+```yaml
+# [방식 1] command 한 줄 대괄호 (가장 깔끔함)
+command: ["sleep", "5000"]
+
+# [방식 2] command 세로 하이픈 리스트 (k get pod -o yaml 출력 형태)
+command:
+  - "sleep"
+  - "5000"
+
+# [방식 3] command + args 분리 (대괄호)
+command: ["sleep"]
+args: ["5000"]
+
+# [방식 4] command + args 분리 (하이픈)
+command:
+  - "sleep"
+args:
+  - "5000"
+
+# [방식 5] args만 사용 (이미지에 ENTRYPOINT가 이미 정의되어 있을 때)
+args: ["5000"]
+
+# [방식 6] 플래그 옵션(--color=green)을 args로만 전달하는 2가지 동일 문법
+# 6-1) 세로 하이픈 방식 (문자열 따옴표 생략 가능)
+args:
+  - --color=green
+
+# 6-2) 한 줄 대괄호 방식
+args: ["--color=green"]
+```
+
+* **YAML 배열(`[]string`) 작성 시 주의점 2가지**:
+  1. **값이 1개여도 무조건 배열**: `command`와 `args`는 둘 다 `<[]string>` 타입이므로 `args: "5000"`(❌)처럼 단일 문자열로 적으면 에러가 납니다. 반드시 `args: ["5000"]` 또는 `- "5000"`으로 배열 표기해야 합니다. (`[]`와 `-` 하이픈은 모양만 다를 뿐 100% 동일한 배열 문법)
+  2. **`kubectl describe` 화면과 실제 YAML 구별**: `kubectl describe pod`는 보기 좋게 `[]`, `-`, `"`를 전부 떼어내고 출력하는 요약 화면입니다. 실제 파일에 그대로 쓰면 문법 에러가 나며, 진짜 YAML 구조는 `kubectl get pod <파드명> -o yaml`로 확인해야 합니다.
+
+---
+
+### 3) 언제 `/bin/sh -c`를 쓰고, 언제 `sleep 5000`처럼 바로 쓰는가?
+
+#### 경우 A: 단일 명령어 1개만 실행할 때 (`sleep 5000` 등)
+* 파이프(`|`), 리다이렉션(`>`), 세미콜론(`;`), 반복문(`while`) 같은 **쉘 문법이 필요 없을 때**는 굳이 쉘(`/bin/sh`)을 거치지 않고 프로그램을 `command`에 바로 적습니다.
+
+#### 경우 B: 쉘 문법(`;`, `&&`, `>`, `|`, `while`)이 필요할 때 (`/bin/sh -c` 필수)
+* `>` (파일 쓰기), `;` (연속 실행), `while` (반복문)은 리눅스의 단일 프로그램이 아니라 **쉘(Shell) 프로그램만 해석할 수 있는 문법**입니다.
+* 따라서 쉘 프로그램(`/bin/sh`)을 `command`로 띄우고, `-c` 옵션과 실행할 스크립트 전체를 `args`로 넘겨야 합니다:
+```yaml
+command: ["/bin/sh", "-c"]
+args: ["while true; do date >> /var/log/app.log; sleep 5; done"]
+# 또는 한 줄: command: ["/bin/sh", "-c", "while true; do date >> /var/log/app.log; sleep 5; done"]
+```
+
+---
+
+### 4) `kubectl run`에서 `--command`를 쓰는 이유
+* `kubectl run ... -- sleep 1000` (`--command` 생략): YAML의 **`args`**로 들어감. 이미지에 고정된 `ENTRYPOINT`(예: `python`)가 있다면 `python sleep 1000`처럼 붙어서 에러가 날 수 있음.
+* `kubectl run ... --command -- sleep 1000` (`--command` 포함): YAML의 **`command`**로 들어가 이미지의 기본 실행 프로그램을 완전히 덮어쓰므로 확실하게 실행됨.
+
+---
+
+### 5) 공식 문서 4대 조합 규칙 및 실무 표준 패턴
+
+#### (1) 도커 이미지(`ENTRYPOINT` / `CMD`)와 쿠버네티스(`command` / `args`) 조합 규칙
+| 도커 이미지 | 쿠버네티스 YAML 설정 | 실제 실행 결과 |
+| :--- | :--- | :--- |
+| `ENTRYPOINT` + `CMD` | 미지정 (생략) | 이미지 기본값(`ENTRYPOINT` + `CMD`) 그대로 실행 |
+| `ENTRYPOINT` + `CMD` | **`args`만 지정** | **이미지 `ENTRYPOINT`는 유지**하고, 뒤의 인자만 내 `args`로 교체 |
+| `ENTRYPOINT` + `CMD` | **`command`만 지정** | 이미지 기본값 전부 무시하고 내 `command`만 실행 |
+| `ENTRYPOINT` + `CMD` | **`command` + `args` 둘 다 지정** | 이미지 기본값 전부 무시하고 내 `command` + `args` 실행 |
+
+#### (2) 실무 오픈소스(Prometheus, ArgoCD, Ingress-Nginx) 표준 패턴
+실무에서는 실행 바이너리를 `command`에 두거나 생략하고, `--config`, `--port` 같은 수많은 실행 플래그들을 **`args` 아래에 하이픈(`-`) 리스트로 나열**하여 한 줄씩 관리합니다:
+```yaml
+# ArgoCD 실무 배포 패턴 예시
+containers:
+  - name: argocd-server
+    image: quay.io/argoproj/argocd:v2.9.3
+    command: ["argocd-server"]
+    args:
+      - --staticassets=/shared/app
+      - --redis=argocd-redis:6379
+      - --insecure
+```
+
+
+---
+
+## 25. PriorityClass(우선순위 클래스) 완전 정복
+
+노드 자원이 부족할 때 어떤 파드를 먼저 띄우고 어떤 파드를 밀어낼지 결정하는 **"파드별 중요도 점수표"**입니다. (네임스페이스가 없는 클러스터 전역 리소스, 단축어: `pc`)
+
+### 1) 핵심 동작 원리 2가지
+* **스케줄링 우선 배정**: `Pending` 상태로 대기 중인 파드 중 점수가 높은 파드를 먼저 노드에 배치합니다.
+* **선점(Preemption)**: 노드가 꽉 찬 상태에서 높은 점수의 파드가 들어와야 할 때, 이미 실행 중인 점수 낮은 파드를 강제 종료(`Evict`)시키고 자리를 차지합니다.
+* 일반 파드의 기본 점수는 `0`점이며, 숫자가 클수록 우선순위가 높습니다.
+
+---
+
+### 2) 쿠버네티스 기본 내장 PriorityClass
+클러스터 핵심 시스템 파드가 밀려나지 않도록 기본으로 2개가 생성되어 있습니다:
+* **`system-node-critical`** (`2000001000`점): `kube-proxy`, `flannel` 등 노드 생존에 필수적인 파드용
+* **`system-cluster-critical`** (`2000000000`점): `coredns` 등 클러스터 전체 필수 파드용
+
+---
+
+### 3) 주요 옵션 기준 (`preemptionPolicy` & `globalDefault`)
+
+| 옵션명 | 선택 값 | 의미 및 동작 |
+| :--- | :--- | :--- |
+| **`preemptionPolicy`** | `PreemptLowerPriority` (기본값) | 나보다 점수가 낮은 파드를 내쫓고(`Evict`) 자리를 차지함 |
+| | `Never` | 대기열에서는 1순위로 기다리지만, 남의 자리를 빼앗지는 않고 빈자리가 날 때까지 대기함 |
+| **`globalDefault`** | `false` (기본값) | YAML에 `priorityClassName`을 직접 지정한 파드에만 적용 |
+| | `true` | `priorityClassName`을 생략한 모든 일반 파드에 자동 적용 (클러스터당 1개만 허용) |
+
+---
+
+### 4) 실전 YAML 작성법 및 파드 연결
+
+#### PriorityClass 생성 YAML (`high-priority.yaml`)
+```yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "중요 서비스용 우선순위 클래스"
+```
+
+#### 파드(Pod)에 PriorityClass 적용하기
+파드의 `spec` 바로 아래에 `priorityClassName`을 추가합니다:
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: high-prio-pod
+spec:
+  priorityClassName: high-priority    # 생성한 PriorityClass 이름 지정
+  containers:
+  - name: nginx
+    image: nginx
+```
+
+#### 조회 및 검증 명령어
+```bash
+# PriorityClass 목록 조회
+kubectl get priorityclasses
+# 또는
+kubectl get pc
+
+# 파드별 적용된 PriorityClass 이름 한눈에 확인
+kubectl get pods -o custom-columns="NAME:.metadata.name,PRIORITY:.spec.priorityClassName"
+```
+
+---
+
+### 5) 실전 트러블슈팅: `FailedScheduling` & `priority: 0` 충돌 함정
+
+#### (1) `No preemption victims found` 이벤트 판독
+`kubectl describe pod` 실행 시 아래와 같은 이벤트가 뜨는 경우:
+```text
+Warning  FailedScheduling  ...  0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.
+```
+* `Insufficient memory`: 노드에 남은 메모리가 부족함 (1차 원인).
+* `No preemption victims found`: 메모리를 확보하기 위해 기존 파드를 내쫓으려(Preempt) 했으나, 현재 파드보다 점수가 낮은 희생양 파드가 하나도 없다는 뜻. (예: 내 파드 점수가 `0`점이고 기존 파드는 `low-priority`인 상태)
+
+#### (2) 기존 파드를 추출해 PriorityClass를 변경할 때의 치명적 함정
+이미 떠 있는 파드의 `priorityClassName`은 실시간 수정(`kubectl edit`)이 불가능하므로 YAML을 추출해서 재생성해야 합니다.
+* **주의 1 (단일 파드 지정)**: `kubectl get pods -o yaml`처럼 파드 이름을 빼고 추출하면 `items:`로 시작하는 목록 파일이 됩니다. 반드시 `kubectl get pod <파드명> -o yaml > pod.yaml`로 단일 파드를 지정해 추출합니다.
+* **주의 2 (`priority: 0` 삭제 필수)**: 추출한 파일의 `spec:` 아래에는 기존 기본값인 **`priority: 0`**이 자동으로 박혀 있습니다. `priorityClassName`은 원래 파드에 없던 항목이므로 **직접 타이핑해서 추가**해야 하며, 이때 **`priority: 0` 줄을 지우지 않으면** API 서버가 "클래스 점수(100000)와 `priority: 0`이 모순된다"며 생성을 거부합니다.
+* **수정 전/후 비교 (`spec:` 내부)**:
+  ```yaml
+  # 수정 전
+    preemptionPolicy: PreemptLowerPriority
+    priority: 0
+    restartPolicy: Always
+
+  # 수정 후 (priority: 0 삭제 후 priorityClassName 직접 추가)
+    preemptionPolicy: PreemptLowerPriority
+    priorityClassName: high-priority
+    restartPolicy: Always
+  ```
+* **강제 교체 실행**:
+  ```bash
+  kubectl replace --force -f critical-app.yaml
+  kubectl get pods
+  ```
+
+---
+
+## 26. Multiple Schedulers (다중 스케줄러 & 커스텀 스케줄러)
+
+기본 스케줄러(`default-scheduler`) 외에, 특정 목적(배치 집중 배치, GPU 전용 규칙 등)에 맞춘 두 번째 스케줄러를 함께 운영하고 파드별로 원하는 스케줄러를 선택하는 방법입니다.
+
+### 1) 같은 `kube-scheduler` 이미지를 쓰면서도 2개를 띄우는 이유
+* **엔진(도커 이미지)은 같아도 설정(`ConfigMap`)을 다르게 줄 수 있음**:
+  * 기본 스케줄러(`default-scheduler`): 파드를 여러 노드에 골고루 분산 배치 (고가용성)
+  * 커스텀 스케줄러(`my-scheduler`): `ConfigMap` 안의 스케줄링 정책을 수정해 빈 노드 하나에 꽉 몰아서 배치하거나(비용 절감), 커스텀 플러그인 가중치를 적용
+* **이미지 버전 일치 필수**: 클러스터 API 서버 버전(예: `v1.37.0`)과 맞지 않는 구버전 `kube-scheduler` 이미지를 사용하면 호환성 오류로 실행이 실패합니다.
+
+---
+
+### 2) `ConfigMap` 안의 파이프(`|`)와 `kind:` 2개 구조 이해
+```yaml
+apiVersion: v1
+kind: ConfigMap                   # [1] 쿠버네티스에 실제로 생성되는 '설정 보관함'
+metadata:
+  name: my-scheduler-config
+  namespace: kube-system
+data:
+  my-scheduler-config.yaml: |     # [2] 파이프('|'): 아래 내용은 단순 텍스트 파일 덩어리
+    apiVersion: kubescheduler.config.k8s.io/v1
+    kind: KubeSchedulerConfiguration
+    profiles:
+      - schedulerName: my-scheduler
+```
+* 바깥쪽 `kind: ConfigMap`이 실제 쿠버네티스 리소스이며, `|` 아래에 적힌 내용은 스케줄러 파드에 볼륨으로 마운트하여 읽어들일 일반 설정 텍스트입니다.
+
+---
+
+### 3) 커스텀 스케줄러가 작동하기 위한 3요소
+1. **권한 (RBAC)**: `ServiceAccount` 및 `ClusterRoleBinding` (`kube-scheduler` 권한 연결)
+2. **설정 (ConfigMap)**: `schedulerName: my-scheduler`가 명시된 설정 상자
+3. **실행 파드 (Pod/Deployment)**: 공식 `kube-scheduler` 이미지를 실행하며 2번 `ConfigMap`을 볼륨으로 마운트
+
+---
+
+### 4) 파드에서 커스텀 스케줄러 지정하기 (`schedulerName`)
+파드의 `spec:` 바로 아래에 **`schedulerName`** 필드를 추가합니다 (`containers:`와 같은 세로 라인):
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx
+spec:
+  schedulerName: my-scheduler     # 기본값(default-scheduler) 대신 커스텀 스케줄러 지정
+  containers:
+  - image: nginx
+    name: nginx
+```
+
+* 필드명이 기억나지 않을 때 확인 치트키:
+  ```bash
+  kubectl explain pod.spec | grep -i scheduler
+  ```
+* 어떤 스케줄러가 배치했는지 사후 검증:
+  ```bash
+  kubectl describe pod nginx
+  # 또는 한 줄만 필터링: kubectl describe pod nginx | grep -i sche
+
+  # 기대 출력:
+  # Normal  Scheduled  2m12s  my-scheduler  Successfully assigned default/nginx to controlplane
+  ```
+  * **`From: my-scheduler`**: `default-scheduler`가 아닌 커스텀 스케줄러가 직접 배정함
+  * **`default/nginx`**: `default` **네임스페이스**의 `nginx` 파드 (`default`는 노드가 아님)
+  * **`to controlplane`**: 실제로 배치된 **노드** 이름
+  * YAML 설정 자체 확인: `kubectl get pod nginx -o yaml | grep -i schedulerName`
+
+---
+
+## 27. Admission Controller & ImagePolicyWebhook 완전 정복
+
+### 1) Admission Controller란? (공항 출입국 보안 검색대)
+`kubectl apply` 요청이 들어오면 API 서버가 인증(누구인가)과 권한 검사(RBAC)를 마친 뒤, **실제 데이터베이스(`etcd`)에 저장하기 직전에 마지막으로 통과하는 보안 검색대**입니다.
+* 요청 내용을 자동으로 수정(**Mutating**, 예: 기본값 채워주기)하거나, 보안 정책에 어긋나면 입구에서 거부(**Validating**)합니다.
+
+---
+
+### 2) `ImagePolicyWebhook`과 `defaultAllow` 동작 원리
+파드가 생성되기 직전, 컨테이너 이미지가 안전한지 외부 보안 스캐너 서버(Webhook)에 질의하여 허가(Allow)될 때만 생성을 통과시키는 플러그인입니다.
+
+| 설정 (`imagepolicy-conf.yaml`) | 동작 방식 | 설명 |
+| :--- | :--- | :--- |
+| **`defaultAllow: true`** | **fail-open** (장애 시 허용) | 외부 웹훅 서버가 죽거나 응답하지 못할 때, 모든 파드 생성을 **일단 허용**함 (보안 취약) |
+| **`defaultAllow: false`** | **fail-closed** (장애 시 차단) | 외부 웹훅 서버가 응답하지 못할 때, 모든 파드 생성을 **무조건 거부**함 (보안 표준) |
+
+---
+
+### 3) 설정 파일 3총사 구조 (`/etc/kubernetes/imgvalidation/`)
+1. **`admission-configuration.yaml`**: API 서버가 읽는 최상위 Admission 설정 (`imagepolicy-conf.yaml` 경로 연결).
+2. **`imagepolicy-conf.yaml`**: `ImagePolicyWebhook` 세부 설정 (`kubeconf.yaml` 연결 및 `defaultAllow: false` 설정).
+3. **`kubeconf.yaml`**: 외부 웹훅 서버 엔드포인트 주소 및 인증서 연결 (`server: https://image-checker-webhook.default.svc:1323/image_policy`).
+
+---
+
+### 4) `kube-apiserver`에 플러그인 활성화 및 폴더 마운트 절차
+
+`kube-apiserver`는 Static Pod이므로 `/etc/kubernetes/manifests/kube-apiserver.yaml`을 직접 편집합니다. (백업은 반드시 `/root/` 등 외부 폴더에 저장)
+
+```bash
+cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/kube-apiserver.yaml.bak
+vi /etc/kubernetes/manifests/kube-apiserver.yaml
+```
+
+#### (1) `spec.containers[0].command`에 플래그 2개 설정
+```yaml
+    - --enable-admission-plugins=NodeRestriction,ImagePolicyWebhook
+    - --admission-control-config-file=/etc/kubernetes/imgvalidation/admission-configuration.yaml
+```
+
+#### (2) `volumeMounts` 및 `volumes` 마운트 추가
+`kube-apiserver` 컨테이너 내부에서 호스트의 `/etc/kubernetes/imgvalidation` 폴더를 읽을 수 있도록 볼륨을 연결합니다:
+```yaml
+# containers[0].volumeMounts 아래 추가
+    - mountPath: /etc/kubernetes/imgvalidation
+      name: imgvalidation
+      readOnly: true
+
+# spec.volumes 아래 추가
+  - hostPath:
+      path: /etc/kubernetes/imgvalidation
+      type: DirectoryOrCreate
+    name: imgvalidation
+```
+
+#### (3) 재시작 확인 (20~40초 대기)
+```bash
+kubectl get nodes
+```
+API 서버가 정상 응답하면 설정 반영이 완료된 것입니다.
+
+---
+
+## 28. 클러스터 모니터링 & 애플리케이션 로그 조회 (`top` / `logs`)
+
+### 1) 실시간 자원 모니터링 (`metrics-server` + `kubectl top`)
+* **`metrics-server`**: 각 노드의 `kubelet`으로부터 현재 시점의 CPU/메모리 사용량만 수집하여 메모리에 보관하는 초경량 수집기 (`kubectl top` 및 `HPA` 자동 확장에 필수).
+* **프로메테우스(Prometheus)와의 차이**: 과거 이력(장기 시계열)을 디스크에 저장하지 않고 실시간 수치만 제공합니다.
+* **주요 조회 명령어**:
+  ```bash
+  # 노드별 CPU / 메모리 사용량 확인
+  kubectl top nodes
+
+  # 파드별 CPU / 메모리 사용량 확인 및 정렬
+  kubectl top pods
+  kubectl top pods --sort-by=cpu
+  kubectl top pods --sort-by=memory
+  ```
+
+---
+
+### 2) 애플리케이션 로그 조회 (`kubectl logs`)
+```bash
+# 단일 컨테이너 파드 로그 조회
+kubectl logs <파드명>
+
+# 실시간 로그 추적 (tail -f)
+kubectl logs -f <파드명>
+
+# 크래시로 재시작된 컨테이너의 죽기 직전 로그 확인
+kubectl logs --previous <파드명>
+
+# 멀티 컨테이너 파드에서 특정 컨테이너 지정
+kubectl logs <파드명> -c <컨테이너명>
+
+# 파드 내 모든 컨테이너 로그 한꺼번에 조회
+kubectl logs <파드명> --all-containers
+```
+
+---
+
+### 3) `kubectl.kubernetes.io/default-container` 어노테이션 동작 원리
+* 일반 어노테이션은 단순 메타데이터(메모)이지만, **`kubernetes.io/` 등 공식 접두사가 붙은 약속된 키**는 `kubectl`이나 컨트롤러가 실제 기능 스위치로 읽고 동작합니다.
+* 파드 `Annotations`에 `kubectl.kubernetes.io/default-container: db`가 설정되어 있으면, 멀티 컨테이너 파드에서 `-c`를 생략했을 때 첫 번째 컨테이너가 아닌 **`db` 컨테이너를 기본 대상으로 선택**합니다.
+* 다른 컨테이너의 로그를 보려면 `kubectl describe pod <파드명>`으로 컨테이너 목록을 확인한 뒤 `-c <컨테이너명>`을 명시해야 합니다.
+
+---
+
+## 29. 리소스 수정 3대 선택 규칙 & Rolling Update / Rollback
+
+### 1) 리소스 수정 방법 3단계 판단 기준
+
+| 상황 조건 | 최우선 선택 방법 | 명령어 예시 | 주의사항 |
+| :--- | :--- | :--- | :--- |
+| **1. `Deployment`/`DaemonSet`의 '이미지'만 바꿀 때** | **`kubectl set image`** | `kubectl set image deploy/frontend simple-webapp=kodekloud/webapp-color:v2` | 편집기를 열 필요 없이 1줄로 즉시 무중단 업데이트 |
+| **2. `Deployment`/`Service`의 기타 설정을 바꿀 때** | **`kubectl edit`** | `kubectl edit deploy frontend` | "do not delete and recreate" 요구 시 반드시 사용 (`replace --force` 금지) |
+| **3. 단독 `Pod`의 수정 불가 필드를 바꿀 때** | **YAML 추출 후 `replace --force`** | `kubectl get pod p1 -o yaml > p1.yaml`<br>`kubectl replace --force -f p1.yaml` | `command`, `port`, `nodeName`, `priorityClassName` 등 불변 필드 변경 시 필수 |
+
+---
+
+### 2) Rolling Update & Rollback 필수 명령어
+```bash
+# 1. 배포 진행 상태 실시간 확인 (완료 시까지 대기)
+kubectl rollout status deployment/frontend
+
+# 2. 배포 이력(리비전) 조회
+kubectl rollout history deployment/frontend
+
+# 3. 직전 버전으로 즉시 롤백 (Rollback)
+kubectl rollout undo deployment/frontend
+
+# 4. 특정 리비전 번호로 롤백
+kubectl rollout undo deployment/frontend --to-revision=1
+
+# 5. Deployment 파드 전체 재시작 트리거
+kubectl rollout restart deployment/frontend
+```
+
+---
+
+### 3) `RollingUpdate` vs `Recreate` 배포 전략 및 계산법
+
+| 배포 전략 (`strategy.type`) | 동작 방식 | 특징 |
+| :--- | :--- | :--- |
+| **`RollingUpdate`** (기본값) | 구버전 파드를 일정 비율씩 끄면서 신버전 파드를 순차 교체 | 무중단 배포 가능. `maxUnavailable`, `maxSurge` 옵션 사용 |
+| **`Recreate`** | 기존 파드를 **전부 한꺼번에 종료**시킨 후 신버전 파드를 새로 생성 | 짧은 다운타임(서비스 중단) 발생. DB 마이그레이션이나 구버전/신버전 공존 불가 앱에 사용 |
+
+#### (1) `maxUnavailable` & `maxSurge` 계산 예시 (`replicas: 4` 기준)
+* `25% max unavailable`: 업그레이드 중 **동시에 꺼져 있어도(`down`) 되는 파드 수** = $4 \times 25\% = 1$개
+* `25% max surge`: 업그레이드 중 **목표치(4개)를 초과해 추가로 띄울 수 있는 파드 수** = $4 \times 25\% = 1$개
+
+#### (2) `RollingUpdate` ➔ `Recreate` 변경 시 필수 주의사항
+* `type`을 `Recreate`로 바꿀 때는 기존에 있던 `rollingUpdate:` 하위 블록(`maxSurge`, `maxUnavailable`)을 **반드시 삭제**해야 합니다. 남겨두면 `Forbidden` 오류로 저장이 거부됩니다.
+* `kubectl edit` 실행 시 오타나 문법 오류가 있으면 창이 닫히지 않고 파일 맨 위에 `# 에러 내용`이 표시되며 편집기가 다시 열립니다.
+
+#### (3) `Recreate` 전략의 실제 다운타임(`Failed`) 발생 원리
+`Recreate` 상태에서 재배포(`set image` 또는 `rollout restart`)를 실행하면 다음 순서로 트래픽 공백이 발생합니다:
+1. 기존 파드 전부가 `Terminating` 상태로 전환됨 (새 파드는 아직 0개).
+2. 종료 유예 시간(약 30초) 동안 기존 파드가 아직 살아있어 잠시 `OK` 응답이 유지됨.
+3. 기존 파드가 완전히 삭제된 직후부터 새 파드가 준비(`Ready`)되기 전까지, **요청을 받아줄 파드가 0개가 되어 `Failed`(접속 실패)가 발생**함.
+4. 새 파드들이 모두 뜬 후 다시 `OK` 응답으로 복구됨.
+
+
+---
+
+### 4) `kubectl patch`는 꼭 외워야 하는가? (도구 선택 기준 정리)
+
+솔루션에 자주 등장하는 `kubectl patch`는 편집기를 열지 않고 JSON 문자열로 특정 필드만 덮어쓰는 고급 명령어입니다:
+```bash
+kubectl patch deployment frontend -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+```
+* **결론**: `patch`는 JSON 중괄호와 따옴표 오타가 나기 쉬우므로 **외우실 필요가 전혀 없습니다.**
+* 실전과 시험에서는 아래 3가지만 사용해도 모든 문제를 100% 풀 수 있습니다:
+  1. 이미지만 바꿀 때 ➔ `kubectl set image`
+  2. Deployment/Service 설정을 바꿀 때 ➔ `kubectl edit`
+  3. 단독 Pod의 수정 불가 필드를 바꿀 때 ➔ YAML 추출 후 `kubectl replace --force`
+
+---
+
+## 30. Environment Variables(환경변수) vs Labels(라벨) 완벽 구분
+
+둘 다 `키: 값` 형태로 작성되지만, **붙는 위치와 읽는 주체**가 완전히 다릅니다.
+
+### 1) `Labels` vs `Env` 비교표
+| 구분 | 붙는 위치 | 읽는 주체 | 역할 (비유) |
+| :--- | :--- | :--- | :--- |
+| **`Labels` & `Selector`** | 파드 **바깥쪽** (`metadata.labels`) | **쿠버네티스** (`Service`, `Deployment`) | 파드를 그룹으로 묶고 **찾아갈 때** 쓰는 택배 송장 스티커 |
+| **`Env` (환경변수)** | 컨테이너 **안쪽** (`spec.containers[*].env`) | **내부 앱 프로그램** (`python`, `java` 등) | 앱이 실행될 때 쓸 **내부 설정값** (DB 비밀번호, 배경색 등) |
+
+* **핵심**: 쿠버네티스는 컨테이너 안의 `env`를 보지 않으므로 `env`로 파드를 찾아갈 수 없고, 반대로 앱 프로그램은 파드 바깥의 `labels`를 읽지 않습니다.
+
+---
+
+### 2) 파드 YAML에서 환경변수(`env`) 주입 3가지 패턴
+
+```yaml
+spec:
+  containers:
+  - name: webapp-color
+    image: kodekloud/webapp-color
+    # [방법 1] 직접 값 입력 (Plain Key-Value)
+    env:
+    - name: APP_COLOR
+      value: "pink"
+
+    # [방법 2] ConfigMap / Secret에서 특정 키 1개만 꺼내오기
+    - name: DB_HOST
+      valueFrom:
+        configMapKeyRef:
+          name: app-config
+          key: host
+    - name: DB_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: db-secret
+          key: password
+
+    # [방법 3] ConfigMap / Secret의 모든 키-값을 한꺼번에 전부 환경변수로 주입
+    envFrom:
+    - configMapRef:
+        name: app-config
+    - secretRef:
+        name: db-secret
+```
+
+---
+
+## 31. ConfigMap의 존재 이유 & `kubectl create` 명령형 치트시트 총정리
+
+### 1) ConfigMap을 쓰는 이유 ("공용 설정 사물함")
+* 파드 100개에 각각 `DB_HOST=sql01`이나 `APP_COLOR=darkblue`를 직접 하드코딩해 두면, 설정이 바뀔 때마다 모든 파드 YAML을 찾아 고쳐야 합니다.
+* **`ConfigMap`이라는 별도의 설정 보관함**에 값들을 따로 모아두고 파드가 이를 참조하게 하면, **파드 YAML을 건드리지 않고 ConfigMap만 갈아끼워 개발/운영 환경 설정을 손쉽게 분리·관리**할 수 있습니다.
+* 참고: 일반 텍스트 설정은 `ConfigMap`, 비밀번호/토큰/인증서 등 암호화가 필요한 민감 정보는 `Secret`에 분리 보관합니다.
+
+---
+
+### 2) 자주 쓰는 `kubectl create` 리소스별 명령어 치트시트
+
+| 리소스 | 명령형 생성 문법 | 핵심 옵션 설명 |
+| :--- | :--- | :--- |
+| **Pod** | `kubectl run p1 --image=nginx` | 파드만 유일하게 `create` 대신 **`run`** 사용 |
+| **Deployment** | `kubectl create deploy d1 --image=nginx --replicas=3` | 복제본 개수 `--replicas` 지정 |
+| **ConfigMap** | `kubectl create cm c1 --from-literal=K=V` | 직접 값 입력 `--from-literal`, 파일 통째로 넣기 `--from-file` |
+| **Secret** | `kubectl create secret generic s1 --from-literal=PW=1234` | `generic` 키워드 필수 (`tls`, `docker-registry` 등 구분용) |
+| **Service** | `kubectl expose deploy d1 --port=80 --target-port=8080` | 기존 파드/디플로이먼트에 즉시 Service 연결 (`--type=NodePort` 가능) |
+| **Namespace** | `kubectl create ns my-ns` | 네임스페이스 생성 |
+| **ServiceAccount** | `kubectl create sa my-sa` | 파드용 신분증 생성 |
+| **Job / CronJob** | `kubectl create job j1 --image=busybox -- sleep 5` | 배치 작업 생성 (`cronjob`은 `--schedule="*/5 * * * *"` 추가) |
+
+* **시험장 치트키**: 옵션 이름이 기억나지 않을 때는 **`kubectl create <리소스명> -h`**를 치면 화면 맨 아래 `Examples:`에 실전 예시가 그대로 출력됩니다.
+
+---
+
+### 3) `--from-literal` 명령어와 파드 연결(`valueFrom`) 실전 변환 비교
+
+#### (1) `--from-literal`이 실제로 생성하는 YAML 모습
+```bash
+kubectl create configmap webapp-config-map --from-literal=APP_COLOR=darkblue --from-literal=APP_OTHER=disregard
+```
+위 명령어를 실행하면 아래 YAML이 자동 생성됩니다 (`--from-literal`은 파일이 아닌 직접 입력한 문자 그대로 `data:`에 넣는다는 뜻, 파일 통째로 넣을 때는 `--from-file=<경로>` 사용):
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: webapp-config-map
+data:
+  APP_COLOR: darkblue
+  APP_OTHER: disregard
+```
+
+#### (2) 기존 파드(`value: pink`)를 `ConfigMap` 참조로 교체하기
+실행 중인 파드의 `env`는 직접 수정이 불가능하므로 YAML 추출 후 `replace --force`로 교체합니다:
+```yaml
+# 수정 전 (직접 값 박기)
+    env:
+    - name: APP_COLOR
+      value: pink
+
+# 수정 후 (ConfigMap에서 특정 키 1개만 꺼내오기)
+    env:
+    - name: APP_COLOR
+      valueFrom:
+        configMapKeyRef:
+          name: webapp-config-map
+          key: APP_COLOR
+```
+```bash
+kubectl get pod webapp-color -o yaml > webapp-color.yaml
+# vi webapp-color.yaml 수정 후 강제 교체
+kubectl replace --force -f webapp-color.yaml
+```
+
+---
+
+## 32. Secret 금고, 멀티 컨테이너(사이드카), `kubectl exec --` 원리
+
+### 1) Secret (보안 금고) 구조 및 생성
+* **역할**: DB 비밀번호, API 토큰, SSL 인증서 등 민감 정보를 보관합니다.
+* **`kubectl describe secret` 출력 특징**: 실제 값이 노출되지 않도록 용량(`570 bytes`)만 가려서 출력합니다.
+* **ServiceAccount Token Secret 구성 요소** (`kubernetes.io/service-account-token`):
+  * `ca.crt`: API 서버 신원 검증용 보안 인증서
+  * `namespace`: 소속 네임스페이스 이름
+  * `token`: API 서버 로그인용 암호화 토큰(JWT)
+* **생성 및 파드 연결 (`envFrom`)**:
+  ```bash
+  # generic 타입으로 Secret 생성 (대소문자 정확히 일치)
+  kubectl create secret generic db-secret \
+    --from-literal=DB_Host=sql01 \
+    --from-literal=DB_User=root \
+    --from-literal=DB_Password=password123
+  ```
+  ```yaml
+  # 파드에 Secret 전체 키 한꺼번에 주입
+  spec:
+    containers:
+    - name: webapp
+      image: kodekloud/simple-webapp-mysql
+      envFrom:
+      - secretRef:
+          name: db-secret
+  ```
+
+---
+
+### 2) 멀티 컨테이너 파드 & 사이드카(Sidecar) 로깅 원리
+
+#### (1) 멀티 컨테이너 YAML 작성 (`containers:` 아래 `-` 나열)
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: yellow
+spec:
+  containers:
+  - name: lemon
+    image: busybox
+    command: ["sleep", "1000"]    # busybox처럼 즉시 종료되는 이미지는 필수 유지 명령 필요
+  - name: gold
+    image: redis
+```
+
+#### (2) 기본 로그(`kubectl logs`) 저장 위치 vs 파일 기반 로깅
+* **기본 로그(`kubectl logs`) 원리**:
+  * 컨테이너 내부 앱이 **표준 출력(`stdout` / `stderr`)**으로 내보내는 내용을 노드(`containerd`/`kubelet`)가 자동으로 워커 노드의 **`/var/log/pods/<네임스페이스>_<파드명>_<UID>/<컨테이너명>/0.log`**에 저장하며, `kubectl logs`는 이 파일을 읽어 출력합니다.
+* **앱이 자체 파일(`/log/app.log`)에 로그를 남길 때**:
+  * 코드가 화면(`stdout`)이 아닌 자체 경로(`/log/app.log`)에 직접 기록하면 `kubectl logs`에는 아무것도 나오지 않습니다.
+  * 이때 같은 파드 안에 **사이드카 컨테이너(`filebeat`, `fluentd` 등)**를 추가해 볼륨(`/log`)을 공유하면, 사이드카가 파일 로그를 읽어 외부 저장소(ElasticSearch/Kibana)로 전송하거나 `stdout`으로 출력해 줍니다.
+
+#### (3) `hostPath` vs `mountPath` (볼륨 마운트 경로 매핑)
+* **USB 드라이브 비유**: USB 안에 `app.log` 파일이 1개 들어있을 때, 노트북 A에 꽂으면 `E:\app.log`로 보이고 노트북 B에 꽂으면 `F:\app.log`로 보이지만 **실제 파일은 동일한 1개**입니다.
+* 마찬가지로 노드(바깥)의 **`hostPath` (`/var/log/webapp`)**와 컨테이너(안쪽)의 **`mountPath` (`/log`)**를 마운트(`volumeMounts`)로 연결해 두면:
+  * 노드 바깥에서 읽을 때: `/var/log/webapp/app.log`
+  * 컨테이너 안(`kubectl exec`)에서 읽을 때: `/log/app.log`
+  * 양쪽에서 이름은 달라도 완전히 같은 파일을 바라보게 됩니다.
+
+#### (4) 네이티브 사이드카(Native Sidecar, v1.29+) 로깅 파이프라인
+* **동작 원리**: `spec.initContainers` 안에 **`restartPolicy: Always`**를 지정하면, 일반 초기화 컨테이너와 달리 종료되지 않고 메인 컨테이너보다 먼저 켜진 뒤 파드가 살아있는 동안 계속 유지됩니다.
+* **로그 전달 흐름**: `app` 컨테이너(`/log/app.log` 기록) ➔ 공유 볼륨 `log-volume` ➔ `sidecar` (`filebeat`, `/var/log/event-simulator` 마운트) ➔ `Elasticsearch:9200` ➔ `Kibana` UI 조회.
+* **실전 YAML 추가 패턴**:
+  ```yaml
+  spec:
+    initContainers:
+    - name: sidecar
+      image: kodekloud/filebeat-configured
+      restartPolicy: Always           # 파드 전체가 아닌 initContainer 블록 내부에 지정
+      volumeMounts:
+      - name: log-volume
+        mountPath: /var/log/event-simulator
+    containers:
+    - name: app
+      ...
+  ```
+* **파드 즉시 교체 명령 (`--now`)**:
+  ```bash
+  # 30초 유예 대기 없이 즉시 삭제하여 AlreadyExists 에러 방지
+  kubectl -n elastic-stack delete pod app --now
+  kubectl apply -f /root/elastic-search/app.yaml
+  ```
+
+
+---
+
+### 3) `kubectl exec`에서 `--` 구분선을 붙이는 이유
+```bash
+kubectl exec -n elastic-stack app -- cat /log/app.log
+```
+* **`--` (더블 대시)의 역할**: **"이 기호 왼쪽까지는 `kubectl`의 옵션이고, 오른쪽부터는 컨테이너 안으로 들어가서 실행할 리눅스 명령어다"**라는 경계선입니다.
+* `--` 없이 `kubectl exec app ls -la`를 실행하면, `kubectl`이 `-la`를 자기 옵션으로 오해하여 `unknown shorthand flag` 에러를 발생시킵니다. 따라서 항상 `--` 뒤에 내부 명령어를 적는 것이 정석입니다.
+
+---
+
+## 33. Init Containers(초기화 컨테이너) & 수동 스케일링(`kubectl scale`)
+
+### 1) Init Containers 동작 원리 및 순차 실행 규칙
+* **순차 실행 (Sequential)**:
+  * 일반 `containers:`는 모두 동시에 켜지지만, `initContainers:`는 **1번이 완전히 성공 종료된 뒤에야 2번이 시작**됩니다.
+  * 예: `warm-up-1` (`sleep 600`) + `warm-up-2` (`sleep 1200`) ➔ 총 $600 + 1200 = 1800$초(**30분**) 뒤에 메인 컨테이너가 시작됨.
+  * 대기 중인 뒷순위 Init Container는 `Waiting (Reason: PodInitializing)` 상태를 유지합니다.
+
+---
+
+### 2) 기존 파드에 `initContainers` 추가 시 YAML 작성 및 추출 주의점
+```yaml
+spec:
+  initContainers:
+  - name: red-initcontainer
+    image: busybox
+    command: ["sleep", "20"]     # image, name과 같은 세로 열(들여쓰기 일치)
+  containers:
+  - ...
+```
+* **추출 주의**: 반드시 `kubectl get pod <파드명> -o yaml > pod.yaml`처럼 **단일 파드 이름을 명시**해서 추출해야 합니다. 이름을 빼고 `kubectl get pods -o yaml`로 추출하면 `items:` 전체 목록이 저장되어 엉뚱한 첫 번째 파드(`blue` 등)를 수정하게 됩니다.
+* **반영 명령**: `kubectl replace --force -f red.yaml` 후 `initContainers`의 대기 시간(예: 20초)이 지나 `Running` 상태가 될 때까지 기다립니다 (`kubectl get pod red -w`).
+
+---
+
+### 3) 수동 스케일링 (`kubectl scale`)
+자동 스케일러(`HPA`) 없이 관리자가 수동으로 Deployment/ReplicaSet의 파드 개수를 즉시 늘리거나 줄이는 명령어입니다:
+```bash
+# Deployment 파드 개수를 5개로 증설
+kubectl scale deployment <디플로이먼트명> --replicas=5
+
+# Deployment 파드 개수를 1개로 축소
+kubectl scale deployment <디플로이먼트명> --replicas=1
+```
+
+---
+
+## 34. 다중 리소스 구분선(`---`) & 원격 URL / 폴더 일괄 배포 원리
+
+### 1) YAML 문서 구분선(`---`)의 의미
+* `Deployment` 안에 `Service`가 들어가는 것이 아니라, **`---` (대시 3개)는 한 파일 안에 완전히 별개인 여러 YAML 문서를 위아래로 이어 붙일 때 쓰는 구분선**입니다.
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+...
+---                      # 위쪽(Deployment) 끝, 아래쪽(Service) 새 문서 시작
+apiVersion: v1
+kind: Service
+...
+```
+* `kubectl apply -f 파일.yaml` 한 번으로 Deployment와 Service가 각각 독립된 리소스로 동시에 생성되며, 연결은 기존과 동일하게 라벨(`selector` ↔ `labels`)로 이루어집니다.
+
+---
+
+### 2) 실무 파일 분리 원칙 vs `---` 사용 사례
+* **실무 정석 (파일 분리)**: 가독성과 유지보수를 위해 리소스별로 파일을 나누어 관리하고, 적용 시 폴더 전체를 `apply` 합니다.
+  ```bash
+  # 폴더 내 모든 YAML 파일 일괄 적용
+  kubectl apply -f my-app/
+  ```
+* **`---` 통합 파일 사용 사례**: `metrics-server`나 `ArgoCD`처럼 외부 오픈소스를 인터넷 URL 1줄로 설치하게 배포할 때, 사용자가 수십 개 URL을 일일이 실행하지 않도록 제작자가 모든 리소스(`ServiceAccount`, `ClusterRole`, `Service`, `Deployment`)를 `---`로 묶어 단일 파일(`components.yaml`)로 제공합니다.
+
+---
+
+### 3) 원격 URL `apply` 주의사항
+* `kubectl apply -f <URL>`은 일반 GitHub 웹페이지 주소(HTML)가 아니라, **순수 YAML 텍스트만 반환하는 직통 파일 URL(Raw URL / 릴리스 파일 URL)**이어야만 정상 동작합니다.
+* 여러 파일로 나뉜 저장소라면 `git clone <저장소URL>` 후 `kubectl apply -f <폴더명>/`으로 실행합니다.
+
+---
+
+## 35. HPA (`HorizontalPodAutoscaler`) 자동 스케일링 완전 정복
+
+### 1) HPA의 역할과 필수 전제 조건
+* **역할**: `metrics-server`가 수집하는 파드 CPU/메모리 사용량을 감시하여, 부하가 늘면 Deployment의 `replicas`를 자동으로 늘리고 한가해지면 다시 줄여줍니다.
+* **필수 전제 조건 2가지**:
+  1. 클러스터에 **`metrics-server`**가 설치되어 있어야 합니다.
+  2. 대상 파드 컨테이너에 **`resources.requests.cpu`**가 설정되어 있어야 `%` 사용률을 계산할 수 있습니다. (없으면 `<unknown>`으로 뜨며 작동 불가)
+
+---
+
+### 2) HPA YAML 구조 해부 (`autoscaling/v2`)
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  creationTimestamp: null     # apply 전 템플릿 상태라 null (생성 후 자동 기록)
+  name: nginx-deployment      # HPA 객체 이름
+spec:
+  maxReplicas: 3              # 최대 파드 수 (minReplicas 생략 시 기본값 1)
+  metrics:
+  - type: Resource            # 기본 자원(CPU/메모리) 기준
+    resource:
+      name: cpu               # CPU 감시
+      target:
+        type: Utilization     # % 비율 기준
+        averageUtilization: 80  # 파드의 requests.cpu 대비 평균 80% 유지 목표
+  scaleTargetRef:             # 조절할 대상 리소스 지정
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nginx-deployment
+status:                       # apply 전에는 0/null, 배포 후 현재 상태로 자동 채워짐
+  currentMetrics: null
+  desiredReplicas: 0
+  currentReplicas: 0
+```
+
+---
+
+### 3) 생성 방법 2가지 (둘 중 하나만 선택 실행)
+1. **명령형 (`kubectl autoscale`)**:
+   ```bash
+   kubectl autoscale deployment nginx-deployment --max=3 --cpu=80%
+   ```
+2. **선언형 (`kubectl apply -f`)**:
+   ```bash
+   kubectl apply -f /root/autoscale.yml
+   ```
+* 두 방법은 완전히 동일한 HPA 객체를 생성하므로, 실전에서는 **둘 중 편한 방법 1가지만 실행**하면 됩니다. (조회 단축어: `kubectl get hpa`)
+
+---
+
+### 4) 실전 트러블슈팅: HPA `TARGETS`가 `<unknown>/80%`로 뜰 때
+* **원인**: 대상 파드(Deployment)에 **`resources.requests.cpu`가 빠져 있음**.
+* **이유**: HPA의 CPU %는 $\frac{\text{현재 실제 CPU 사용량}}{\texttt{requests.cpu}\text{ (분모)}}$로 계산하므로, 분모(`requests.cpu`)가 없으면 나눗셈이 불가능해 `<unknown>`으로 표시됩니다.
+* **진단 명령어**:
+  ```bash
+  kubectl describe hpa nginx-deployment
+  # Events에 "FailedGetResourceMetric" / "missing request for cpu in container ..." 에러 확인
+  ```
+* **해결**: Deployment의 컨테이너 스펙에 `resources.requests.cpu`를 추가하고 `apply`한 뒤 `kubectl get hpa --watch`로 숫자가 정상화되는지 확인합니다.
+
+---
+
+### 5) HPA와 Deployment `replicas` 우선순위 및 실무 운영 규칙
+* **HPA의 우선 제어**: Deployment YAML에 `replicas: 7`이 적혀 있어도, HPA(`maxReplicas: 3`)가 붙어 있으면 `apply` 직후 잠깐 7로 늘어나려다 HPA가 즉시 개입해 `3`으로 깎아내립니다. 이후 실제 CPU 사용률이 `0%/80%`로 낮으면 HPA가 최소치(`MINPODS: 1`)까지 자동으로 줄입니다.
+* **실무 규칙**: HPA를 연결해 운영하는 Deployment YAML 파일에서는 배포할 때마다 파드 수가 튀는 현상을 막기 위해 **`spec.replicas` 필드를 아예 생략**하는 것이 정석입니다.
+
+---
+
+## 36. VPA (`VerticalPodAutoscaler`) 구조 및 설치 원리
+
+### 1) HPA vs VPA 핵심 비교
+| 구분 | HPA (수평 확장) | VPA (수직 확장) |
+| :--- | :--- | :--- |
+| **조절 대상** | **파드 개수** (`replicas`: 1 ➔ 3) | 파드 1개의 **CPU/메모리 크기** (`requests`/`limits`: 100m ➔ 500m) |
+| **파드 재시작** | 무중단으로 파드만 추가/제거 | 실행 중인 파드의 `requests`는 수정 불가하므로 **기존 파드를 종료(Evict) 후 새 크기로 재생성** |
+| **기본 설치 여부** | 쿠버네티스 기본 내장 | **별도 설치 필요** (CRD + RBAC + 3개 컴포넌트 + TLS 인증서) |
+
+---
+
+### 2) VPA 핵심 컴포넌트 3종
+1. **Recommender (추천기)**: 파드의 실제 CPU/메모리 사용 패턴을 분석하여 적정 `requests` 값을 계산합니다.
+2. **Updater (업데이터)**: 현재 파드 크기와 추천 값의 차이가 크면 기존 파드를 종료(`Evict`)시켜 재생성을 유도합니다.
+3. **Admission Controller (입구 검색대)**: 파드가 새로 생성되어 API 서버를 통과할 때, Recommender가 계산한 새 `requests` 값을 파드 YAML에 자동 주입합니다.
+
+---
+
+### 3) 왜 CRD/RBAC을 따로 설치하고, `./hack/vpa-up.sh` 스크립트를 쓰는가?
+* **CRD (`vpa-crds.yml`)**: 쿠버네티스 기본 API 서버는 `VerticalPodAutoscaler`라는 리소스 종류를 모르기 때문에, 새 `kind:`를 API 사전에 등록하기 위해 먼저 설치합니다 (`unrecognized format "int32"` 경고는 무시 가능).
+* **RBAC (`vpa-rbac.yml`)**: 외부 추가 프로그램인 VPA가 다른 파드의 자원량을 조회하고 종료시킬 수 있도록 클러스터 접근 권한(`ServiceAccount`, `ClusterRole` 등)을 부여합니다.
+  * **권한이 여러 줄 생성되는 이유 (최소 권한 분리 원칙)**: 추천기(`metrics-reader`), 업데이터(`evictioner`), 체크포인트(`checkpoint-actor`) 등 3개 컴포넌트가 각자 수행하는 작업에 필요한 권한만 잘게 쪼개어 부여하기 때문입니다.
+* **`./hack/vpa-up.sh` 스크립트 실행 이유**:
+  * **`kube-apiserver` ↔ `vpa-admission-controller` 간 HTTPS 통신**: 파드가 새로 생성될 때 `kube-apiserver`가 입구 검색대(`vpa-admission-controller`)에게 HTTPS 암호화 통신으로 CPU/메모리 추천 값을 질의해야 하므로(`kubelet`과의 통신이 아님), 클러스터 환경에 맞춘 **TLS 인증서(`secret/vpa-tls-certs`)를 동적으로 생성**해야 합니다.
+  * 정적인 YAML 파일 1개만 `apply` 해서는 인증서를 자동 생성할 수 없으므로, 공식 저장소(`--depth 1`로 최신 커밋만 빠르게 클론)를 받은 뒤 `./hack/vpa-up.sh`로 CRD + RBAC + TLS 인증서 + 3개 VPA 파드를 한 번에 설치합니다.
+
+```bash
+# 설치 후 kube-system에 3개 VPA 파드 실행 확인
+kubectl -n kube-system get pods | grep vpa
+```
+
+---
+
+### 4) VPA GitHub 저장소 구조 및 2개 CRD가 설치되는 이유
+
+#### (1) `kubernetes/autoscaler` 저장소 폴더 구성
+* `pkg/`: Go 언어로 개발된 VPA 소스코드
+* `deploy/`: VPA 배포용 YAML 모음 (`vpa-v1-crd-gen.yaml`, `vpa-rbac.yaml`, 3개 컴포넌트 Deployment YAML)
+* `hack/vpa-up.sh`: 위 YAML 파일들을 순서대로 `apply`하고 TLS 인증서(`secret/vpa-tls-certs`)까지 생성해 주는 자동 설치 스크립트
+
+#### (2) `kubectl get crd` 시 VPA CRD가 2개 생성되는 이유
+| CRD 이름 | 역할 | 사용자 직접 작성 여부 |
+| :--- | :--- | :---: |
+| **`verticalpodautoscalers.autoscaling.k8s.io`** | 어떤 파드를 어떤 모드(`Off`/`Auto`)로 자동 조절할지 정의하는 **VPA 설정서** | **O (사용자가 작성)** |
+| **`verticalpodautoscalercheckpoints.autoscaling.k8s.io`** | `vpa-recommender`가 수집·계산한 파드 자원 통계를 재시작 후에도 잃어버리지 않도록 `etcd`에 임시 저장하는 **내부 기억 저장소(체크포인트)** | X (시스템 자동 관리) |
+
+---
+
+### 5) VPA 실전 트러블슈팅: `"Too few replicas"` 안전장치
+
+* **증상 (`vpa-updater` 로그)**:
+  ```bash
+  kubectl -n kube-system logs deploy/vpa-updater | grep -i "too few replicas"
+  # "Too few replicas" kind="ReplicaSet" object="default/flask-app-..." livePods=1 requiredPods=2 globalMinReplicas=2
+  ```
+* **원인**:
+  * VPA는 파드 크기를 바꾸기 위해 기존 파드를 종료(Evict)하고 새로 띄워야 합니다.
+  * 이때 서비스가 완전히 끊기는 것을 막기 위해 `vpa-updater`는 기본적으로 **`globalMinReplicas=2` (최소 2개 이상 살아있어야 1개씩 교체 가능)**라는 안전 규칙을 적용합니다.
+  * 파드가 1개뿐이면 종료를 건너뛰고 위 경고 로그를 남깁니다.
+* **해결 방법**:
+  ```bash
+  # 파드 개수를 최소 2개 이상으로 증설
+  kubectl scale deployment flask-app --replicas=2
+  kubectl describe vpa flask-app
+  ```
+  *(참고: `metrics-server`가 클러스터에 없으면 `vpa-recommender`가 추천 수치를 계산할 수 없어 Recommendation 영역이 비어있게 됩니다.)*
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

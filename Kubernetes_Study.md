@@ -46,6 +46,8 @@
   - 7.3 리눅스 커널 네트워크 파라미터(`sysctl`) 설정 영구화
   - 7.4 ServiceAccount, ClusterRole, ClusterRoleBinding 및 파드 연동 (RBAC)
   - 7.5 Admission Controller & `ImagePolicyWebhook`
+  - 7.6 PKI 인증서 구조, `openssl` 조회 & Static Pod 인증서 트러블슈팅
+  - 7.7 CSR(`CertificateSigningRequest`), `kubeconfig` 원격 접속 & 노드 합류 구조
 - **Part 8. 클러스터 운영, 유지보수, 업그레이드 & ETCD 백업/복구**
   - 8.1 쿠버네티스 생태계(CNCF) 핵심 플러그인 및 도구 분류 체계
   - 8.2 클러스터 노드 유지보수 (`cordon`, `drain`, `uncordon`)
@@ -1988,6 +1990,133 @@ vi /etc/kubernetes/manifests/kube-apiserver.yaml
 kubectl get nodes
 ```
 API 서버가 정상 응답하면 설정 반영이 완료된 것입니다.
+
+---
+
+### 7.6 PKI 인증서 구조, `openssl` 조회 & Static Pod 인증서 트러블슈팅
+
+#### 0) 노베이스 핵심 개념 4가지 (외우지 않고 이해하기)
+* **CA (Certificate Authority) = 구청/외교부 (신분증 발급 기관)**: 아무나 신분증을 위조하지 못하게 도장(`ca.crt`)을 찍어 신분증을 발급해 주는 대장 기관. 쿠버네티스에는 **기본 CA(`/etc/kubernetes/pki/ca.crt`)**와 **`etcd` 전용 CA(`/etc/kubernetes/pki/etcd/ca.crt`)** 2개가 있음.
+* **CN (Common Name) = 신분증에 적힌 "이름"**:
+  * `Issuer: CN = ...` ➔ 발급해 준 구청 이름 (`kubernetes`, `etcd-ca`)
+  * `Subject: CN = ...` ➔ 신분증 실제 주인 이름 (`kube-apiserver`, `controlplane`)
+* **`openssl` = 신분증 판독기(뷰어)**: 암호문(`MIID...`)으로 적힌 `.crt` 파일을 사람 글자로 번역해서 열어주는 도구 (`openssl x509 -in <경로> -text -noout`).
+* **폴더 2개만 기억하면 됨**:
+  1. `/etc/kubernetes/manifests/`: **부품 설계도 폴더** (`kube-apiserver.yaml`, `etcd.yaml` 등). "어느 인증서 파일을 쓰지?" 궁금하면 여기 `.yaml`을 열면 다 적혀 있음.
+  2. `/etc/kubernetes/pki/`: **신분증 금고 폴더**. 실제 `.crt`, `.key` 파일들이 통신하는 짝(커플)마다 따로 들어있음.
+
+#### 1) `/etc/kubernetes/pki/` 폴더와 파일 이름 읽는 법
+* **PKI (Public Key Infrastructure)**: 클러스터 내부 부품(`apiserver`, `etcd`, `kubelet`)이 서로 HTTPS 신분증 검사를 할 때 쓰는 **인증서(`.crt`)와 비밀키(`.key`) 보관함**.
+* **확장자 구분**: 문제에서 **Certificate(인증서)**를 물으면 **`.crt`**, **Key(비밀키)**를 물으면 **`.key`**.
+* **이름 패턴 (`누가-상대방-client`)**:
+  | 파일 경로 | 용도 | 확인 위치 (`manifests/*.yaml`) |
+  | :--- | :--- | :--- |
+  | `/etc/kubernetes/pki/apiserver.crt` | `apiserver` 본인의 서버 신분증 | `kube-apiserver.yaml` (`--tls-cert-file`) |
+  | `/etc/kubernetes/pki/apiserver-etcd-client.crt` | `apiserver`가 `etcd`에 손님으로 들어갈 때 쓰는 출입증 | `kube-apiserver.yaml` (`--etcd-certfile`) |
+  | `/etc/kubernetes/pki/apiserver-kubelet-client.key` | `apiserver`가 `kubelet`에 명령할 때 쓰는 비밀키 | `kube-apiserver.yaml` (`--kubelet-client-key`) |
+  | `/etc/kubernetes/pki/ca.crt` | 쿠버네티스 기본 CA 루트 인증서 (보통 10년) | `kube-apiserver.yaml` (`--client-ca-file`) |
+  | `/etc/kubernetes/pki/etcd/server.crt` | `etcd` 본인의 서버 신분증 | `etcd.yaml` (`--cert-file`) |
+  | `/etc/kubernetes/pki/etcd/ca.crt` | **`etcd` 전용 CA 루트 인증서** (`apiserver`용과 별도!) | `etcd.yaml` (`--trusted-ca-file`) / `kube-apiserver.yaml` (`--etcd-cafile`) |
+  | `/etc/kubernetes/pki/etcd/peer.crt` | 마스터가 여러 대일 때 **`etcd` 서버끼리만** 통신하는 뒷문(`2380`)용 | `etcd.yaml` (`--peer-cert-file`) |
+
+#### 2) `openssl x509` 로 신분증 내용 까보기
+```bash
+# 전체 내용 보기 (-text: 사람 글자로 풀기, -noout: 밑의 긴 암호문 원문 생략)
+openssl x509 -in /etc/kubernetes/pki/apiserver.crt -text -noout
+
+# 발급자(Issuer)와 주인(Subject)만 보기
+openssl x509 -in /etc/kubernetes/pki/etcd/server.crt -text -noout | grep -E "Issuer:|Subject:"
+
+# 발급일 / 만료일만 딱 보기
+openssl x509 -in /etc/kubernetes/pki/apiserver.crt -dates -noout
+```
+* **`Issuer`**: 이 신분증을 발급해 준 CA 기관 (예: `kubernetes`, `etcd-ca`).
+* **`Subject` (`CN`)**: 이 신분증의 실제 주인 (예: `kube-apiserver`, `controlplane`).
+* **`X509v3 Subject Alternative Name (SAN)`**: 이 서버를 부를 수 있는 모든 별명(DNS)과 IP 목록 (`controlplane`, `kubernetes`, `172.20.0.1` 등). 여기에 없는 별명으로 접속하면 인증서 에러가 발생함.
+* **유효기간**: 일반 서버 인증서(`apiserver.crt` 등)는 **1년**, 루트 CA(`ca.crt`)는 **10년**.
+
+#### 3) `kubectl` 먹통 시 `crictl` & 로그 파일로 장애 진단하기
+`etcd`나 `kube-apiserver`가 죽으면 `kubectl` 자체를 쓸 수 없으므로, 노드에서 직접 컨테이너 런타임(`containerd`)을 조회해야 합니다:
+```bash
+# 1. 죽어있는 컨테이너 ID 확인 (맨 왼쪽 컬럼)
+crictl ps -a | grep -E "etcd|apiserver"
+crictl logs <컨테이너ID>
+
+# 2. 컨테이너가 계속 교체되어 ID가 바뀔 때는 로그 파일 직접 열기
+tail -n 20 /var/log/pods/kube-system_etcd-controlplane_*/etcd/*.log
+tail -n 20 /var/log/pods/kube-system_kube-apiserver-controlplane_*/kube-apiserver/*.log
+```
+* **대표 에러 2가지**:
+  1. `no such file or directory`: `manifests/*.yaml` 안에 인증서 파일명이 오타 난 경우 (예: `server-certificate.crt` ➔ `server.crt`).
+  2. `x509: certificate signed by unknown authority`: 잘못된 CA 파일을 지정한 경우 (예: `kube-apiserver.yaml`의 `--etcd-cafile`이 `/etc/kubernetes/pki/ca.crt`로 되어 있으면 `/etc/kubernetes/pki/etcd/ca.crt`로 복구).
+* **주의**: `/etc/kubernetes/manifests/` 폴더 안에는 절대 백업 파일(`.bak` 등)을 남기지 말 것 (`kubelet`이 전부 실행하려 함).
+
+---
+
+### 7.7 CSR(`CertificateSigningRequest`), `kubeconfig` 원격 접속 & 노드 합류 구조
+
+#### 1) 왜 유저와 CSR을 따로 만드나요?
+* 마스터(`controlplane`) 서버 안에는 이미 최고 관리자 마스터키(`/etc/kubernetes/admin.conf`)가 들어 있어 `ssh` 접속 시 바로 `kubectl`이 동작합니다.
+* 하지만 실무에서는 보안을 위해 직원들에게 마스터 서버 `ssh` 비밀번호나 마스터키를 주지 않고, **각자 노트북에서 `kubectl`로 원격 접속**하게 합니다.
+* 쿠버네티스에는 `useradd` 명령이 없으므로, **CA가 서명한 개인 인증서(`.crt`, `CN=<유저명>`) = 유저 신분증**입니다.
+
+#### 2) CSR 생성 ➔ 승인 / 거절 / 삭제 명령어
+* **시험장 정석 작성법**: `kubectl create csr` 명령이 없으므로 공식 문서(`CertificateSigningRequest`)에서 YAML 틀을 복사한 뒤 `request:`에 base64 한 줄 값을 채워 넣습니다.
+  ```bash
+  # 줄바꿈 없는 한 줄 base64 인코딩
+  cat /root/akshay.csr | base64 | tr -d "\n"
+  # 또는
+  base64 -w 0 /root/akshay.csr
+  ```
+  ```yaml
+  apiVersion: certificates.k8s.io/v1
+  kind: CertificateSigningRequest
+  metadata:
+    name: akshay
+  spec:
+    request: <한 줄로 인코딩한 base64 문자열>
+    signerName: kubernetes.io/kube-apiserver-client
+    usages:
+    - client auth
+  ```
+* **관리 명령어**:
+  ```bash
+  kubectl get csr                          # 목록 및 상태(Pending / Approved,Issued / Denied) 확인
+  kubectl get csr <이름> -o yaml           # 요청자(spec.username) 및 권한 그룹(spec.groups) 확인
+  kubectl certificate approve <이름>       # 정상 요청 승인 ➔ 인증서 발급(Issued)
+  kubectl certificate deny <이름>          # 수상한 요청(예: system:masters 포함) 거절
+  kubectl delete csr <이름>                # CSR 오브젝트 삭제
+  ```
+
+#### 3) 개인 노트북 원격 접속(`kubeconfig`) & 마스터가 워커를 아는 원리
+* **`kubeconfig` (`~/.kube/config`)**: 개인 노트북에서 `ssh` 없이 `kubectl`을 쓸 때 필요한 설정 파일 1개. 안에는 딱 3가지가 들어있습니다:
+  1. **`server: https://<마스터_IP>:6443`**: 찾아갈 **마스터 노드(`kube-apiserver`) 주소 1개**만 적음 (워커 노드 9대가 있어도 워커 IP는 적지 않음 / HA 클러스터면 로드밸런서 대표 IP 1개).
+  2. **`certificate-authority-data`**: 클러스터 CA(`ca.crt`).
+  3. **`client-certificate-data` / `client-key-data`**: CSR로 발급받은 개인 출입증과 비밀키.
+* **마스터가 워커 노드 존재를 아는 이유**:
+  * 클러스터 구축 시 각 워커 노드에서 `kubeadm join <마스터_IP>:6443 --token ...`을 실행해 마스터에 일꾼으로 등록합니다.
+  * 이후 각 워커의 `kubelet`은 마스터에게 주기적으로 생존 보고(Heartbeat)를 보내며, `kubelet` 역시 마스터와 통신하기 위해 노드 전용 CSR(`system:node:<노드명>`)을 발급받아 사용합니다.
+
+#### 4) `kubeconfig` 파일 4가지 구성 요소 & `kubectl config` 조회/전환
+* **기본 경로**: `$HOME/.kube/config` (root 계정이면 `/root/.kube/config`).
+* **`kubectl config view` 출력 해독** (`DATA+OMITTED`는 보안상 암호문을 가린 것 / `cat`과 달리 알파벳 순 정렬되어 `current-context`가 중간에 보임):
+  1. **`clusters:` (목적지 서버 목록)**: `- cluster:` 개수가 곧 정의된 클러스터 개수 (각 서버 IP/도메인 + CA 도장).
+  2. **`users:` (내 신분증 목록)**: `- name:` 개수가 곧 정의된 유저 개수 (`client-certificate` `.crt` = 공개 신분증, `client-key` `.key` = 비밀 열쇠).
+  3. **`contexts:` (즐겨찾기 조합)**: `[cluster(서버) + user(유저) + namespace(선택)]`를 한 세트로 묶은 프로필 (예: `research`).
+  4. **`current-context:` (현재 선택된 스위치)**: 여러 즐겨찾기 중 지금 `kubectl`을 쳤을 때 실제로 접속할 대상 1개.
+* **별도 `kubeconfig` 파일 다룰 때 (기본 `~/.kube/config` 건드리지 않기)**:
+  ```bash
+  kubectl config view --kubeconfig=/root/my-kube-config                  # 파일 내용 요약 보기
+  kubectl config get-contexts --kubeconfig=/root/my-kube-config          # 컨텍스트 목록만 표로 보기
+  kubectl config use-context <이름> --kubeconfig=/root/my-kube-config    # 스위치 전환 (--kubeconfig 위치는 앞/뒤 무관)
+  kubectl config current-context --kubeconfig=/root/my-kube-config       # 현재 선택된 컨텍스트만 확인
+  ```
+* **`KUBECONFIG` 환경변수로 기본 파일 영구 변경 (원본 `~/.kube/config` 보존)**:
+  ```bash
+  echo 'export KUBECONFIG=/root/my-kube-config' >> ~/.bashrc   # 반드시 >>(이어쓰기) 사용
+  source ~/.bashrc                                             # 현재 세션 즉시 반영
+  ```
+* **트러블슈팅 (`kubectl get pods` 실패 시)**: `kubeconfig` 안의 `client-certificate` / `client-key` 경로가 실제 `/etc/kubernetes/pki/users/<유저명>/` 폴더의 파일명과 일치하는지 확인 (예: `developer-user.crt` 오타 ➔ `dev-user.crt`).
 
 ---
 

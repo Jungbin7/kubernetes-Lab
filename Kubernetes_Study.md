@@ -57,6 +57,8 @@
   - 9.1 스토리지 기초: 파드 vs 볼륨, CSI, `TopoLVM`과 LVM 3단계 (`PV`/`VG`/`LV`)
   - 9.2 CSI 드라이버 구조, `WaitForFirstConsumer` & 볼륨 확장(Expansion) 실전
   - 9.3 `hostPath` 볼륨 마운트 & 파드 YAML 수정 시 주의점
+- **Part 10. 트러블슈팅(Troubleshooting) 실전 패턴**
+  - 10.1 2계층 애플리케이션 장애 진단 & `Service` 포트 / `Endpoints` 원리
 
 ---
 
@@ -2583,6 +2585,42 @@ spec:
   * 기존 `- name: kube-api-access-*` 줄과 그 아래 `projected:` 블록 **사이에** 새 볼륨(`- name: log-volume` + `hostPath:`)을 끼워 넣으면, 하나의 볼륨 항목 안에 `hostPath`와 `projected` 2개 타입이 겹쳐 에러가 발생합니다.
   * 새 볼륨을 추가할 때는 반드시 `volumes:` 바로 아래(맨 위)나 `projected:` 블록이 완전히 끝난 뒤에 새 `- name:` 블록으로 추가해야 합니다.
 * **교체 반영**: 볼륨 변경은 실행 중인 파드에서 수정 불가(Immutable)이므로 `kubectl replace --force -f <파일>.yaml`로 재배포합니다.
+
+---
+
+## Part 10. 트러블슈팅(Troubleshooting) 실전 패턴
+
+### 10.1 2계층 애플리케이션 장애 진단 & `Service` 포트 / `Endpoints` 원리
+
+#### 1) 2계층 앱(웹 + DB) 장애 진단 4단계 루틴
+웹 페이지가 열리는데 DB 연결 실패(`FAILED`)가 뜬다면, **브라우저 ➔ `web-service` ➔ `webapp` 파드까지는 정상**이므로 DB 연결 구간만 순서대로 점검합니다:
+```bash
+kubectl get all -n <네임스페이스>               # 1. 파드 Running 여부, 서비스 이름·포트 확인
+kubectl get endpoints -n <네임스페이스>         # 2. <none> 이면 Selector vs Label 불일치!
+kubectl describe deploy webapp-mysql -n <네임스페이스>  # 3. DB_Host, DB_User, DB_Password 확인
+kubectl describe pod mysql -n <네임스페이스>    # 4. Labels, Port(3306), MYSQL_ROOT_PASSWORD 대조
+```
+* **주의**: YAML 추출은 `describe`가 아니라 **`kubectl get ... -o yaml`** 사용 (`describe`에는 `-o yaml` 옵션이 없음).
+
+#### 2) 자주 나오는 4가지 장애 유형 (`alpha` ~ `epsilon` 실전 정리)
+| 유형 | 증상 / 단서 | 원인 | 해결 |
+| :--- | :--- | :--- | :--- |
+| **서비스 이름 불일치** | `DB_Host=mysql-service`인데 `svc` 이름은 `mysql` | DNS 전화번호부에 해당 이름 없음 | `svc` 재생성 또는 `DB_Host` 수정 |
+| **`targetPort` 불일치** | `111 Connection refused` (`Endpoints: 10.x.x.x:8080`) | `mysql-service`가 `3306`이 아닌 `8080`으로 전달 | `kubectl edit svc`로 `targetPort: 3306` 수정 |
+| **`Selector` 불일치** | `kubectl get endpoints` 결과가 **`<none>`** | `svc` Selector(`name=sql00001`) ≢ 파드 Label(`name=mysql`) | `svc` Selector 또는 파드 Label 일치시키기 |
+| **계정 / 비밀번호 불일치** | `DB_User`가 `sql-user`이거나 비번 불일치 | 웹 앱 환경변수와 DB `MYSQL_ROOT_PASSWORD` 다름 | `kubectl edit deploy`로 `DB_User`, `DB_Password` 수정 |
+
+#### 3) `Service` 포트·`Endpoints` 핵심 Q&A
+* **`targetPort`는 `Service`에만 있나요?**
+  * **네, `targetPort`는 오직 `Service` (`spec.ports[].targetPort`)에만 있습니다.**
+  * `Pod` (컨테이너) 쪽에는 `targetPort`가 아니라 **`containerPort`**만 있으며, `Service`의 `targetPort`가 `Pod`의 `containerPort` 번호를 정확히 가리켜야 연결됩니다.
+* **`Port: <unset> 3306/TCP`에서 `<unset>`은 뭔가요?**
+  * `Service` 포트에 선택적으로 붙이는 포트 별명(`name: mysql` 등)을 지정하지 않았다는 뜻이며, 포트가 1개일 때는 안 쓰는 것이 정상이므로 기능과 무관합니다.
+* **`Endpoints`에 IP가 여러 개 들어갈 수 있나요?**
+  * **네.** `Deployment`가 `replicas: 3`이면 `Endpoints`에 파드 IP 3개가 동시에 등록되며, `Service`가 트래픽을 분산(로드밸런싱)합니다.
+* **왜 `mysql-service`는 `webapp-mysql`의 `8080` 포트를 모르나요?**
+  * `8080`은 `webapp-mysql`이 브라우저 손님을 받기 위해 열어둔 앞문이고, DB에 접속할 때는 `webapp-mysql`이 손님(발신자) 입장으로 `mysql-service:3306`에 전화를 거는 것이므로, `mysql-service`는 자기 뒤의 `mysql` 파드 포트(`3306`)만 알면 됩니다.
+
 
 
 

@@ -65,6 +65,11 @@
   - 10.5 Network Troubleshooting (CNI 미설치 / kube-proxy 설정)
   - 10.6 시험용 현실적인 명령어
   - 10.7 JSONPath, 정렬(`--sort-by`), 커스텀 컬럼(`custom-columns`)
+  - 10.8 RBAC (Role Based Access Controls) 실전 정리
+  - 10.9 ClusterRole & ClusterRoleBinding 실전 정리
+  - 10.10 ServiceAccount & 토큰 마운트 보안 (Service Accounts)
+  - 10.11 Image Security (Private Registry & imagePullSecrets)
+  - 10.12 Security Contexts (`runAsUser` & `capabilities`)
 
 ---
 
@@ -2974,6 +2979,190 @@ k get pods -n kube-system -w     # kube-proxy 1/1 Running, RESTARTS 증가 없�
   ```text
   .contexts[?(@.context.user=="aws-user")].name
   ```
+
+---
+
+### 10.8 RBAC (Role Based Access Controls) 실전 정리
+
+#### 1) 인증 vs 인가 & 인가 모드 (`--authorization-mode`)
+* **인증(Authentication)**: "너 누구야?" (인증서, 토큰 확인)
+* **인가(Authorization)**: "너 이거 해도 돼?" (권한 검사)
+* **`kube-apiserver`가 클러스터의 유일한 정문**이므로 인가 모드는 `kube-apiserver`에만 설정되어 있다.
+  ```bash
+  k describe pod kube-apiserver-controlplane -n kube-system | grep authorization-mode
+  # --authorization-mode=Node,RBAC
+  ```
+  * **`Node`**: 각 워커 노드의 `kubelet`이 자기 노드에 필요한 리소스만 접근할 수 있게 검사
+  * **`RBAC`**: 사용자/ServiceAccount가 `Role`, `RoleBinding` 기준으로 권한이 있는지 검사
+
+#### 2) `Role` vs `RoleBinding`
+* **`Role`**: 특정 네임스페이스 안에서 **무엇을 할 수 있는지** (`resources` + `verbs`, 선택적으로 `resourceNames`)
+  * `resources` (필수): 오브젝트 종류 (`pods`, `deployments`, `configmaps` 등)
+  * `resourceNames` (선택): 그중 **특정 이름 하나**로 제한 (`dark-blue-app`, `kube-proxy` 등)
+  * `deployments`는 `"apps"` API 그룹에 속하므로 `apiGroups: ["apps"]` 필수 (`pods` 등은 `""`)
+* **`RoleBinding`**: **누구에게**(`Subjects`: `User`, `Group`, `ServiceAccount`) 어떤 `Role`을 연결할지
+  ```bash
+  k describe rolebinding kube-proxy -n kube-system   # Subjects 확인
+  ```
+
+#### 3) 빠른 생성 & 권한 테스트 명령어 (시험용)
+```bash
+# Role 생성
+k create role developer --verb=list,create,delete --resource=pods -n default
+
+# RoleBinding 생성 (User 기준)
+k create rolebinding dev-user-binding --role=developer --user=dev-user -n default
+
+# 권한 테스트 (--as 로 다른 사용자인 척 실행)
+k auth can-i list pods --as=dev-user
+k auth can-i create deployments -n blue --as=dev-user
+k get pod dark-blue-app -n blue --as=dev-user
+```
+
+#### 4) 조회/편집 실전 팁
+* **개수 세기**: `k get roles -A --no-headers | wc -l` (`wc` = word count, `-l` = 줄 수. `--no-headers` 없으면 제목 1줄 포함됨)
+* **`vi`에서 `[Command Line]` 창이 떴을 때**: `:wq` 대신 `q:`를 잘못 누른 것 → `Ctrl + C` 두 번으로 닫고 `Esc` → `:wq`
+* **`kube-root-ca.crt` ConfigMap**: 모든 네임스페이스에 자동 생성됨. `ca.crt`는 비밀이 아닌 공개 도장이므로 파드들이 `apiserver`를 검증할 때 쓰라고 자동 배포됨.
+
+---
+
+### 10.9 ClusterRole & ClusterRoleBinding 실전 정리
+
+#### 1) `Role` vs `ClusterRole` (방 열쇠 vs 마스터키)
+| 구분 | 비유 | 범위 | 예시 |
+| :--- | :--- | :--- | :--- |
+| **`Role` / `RoleBinding`** | 방 열쇠 | 특정 네임스페이스 **방 하나** | `pods`, `deployments`, `configmaps` |
+| **`ClusterRole` / `ClusterRoleBinding`** | 건물 마스터키 | **클러스터 전체** (모든 방 + 공용 자원) | `nodes`, `pv`, `sc`, `namespaces` |
+
+* **네임스페이스 없는(Cluster-scoped) 대표 자원**: `nodes`, `persistentvolumes` (`pv`), `storageclasses` (`sc`), `namespaces`, `clusterroles`, `clusterrolebindings` (`k api-resources --namespaced=false` 로 전체 확인 가능).
+* `-A` (`--all-namespaces`)는 네임스페이스 **안**에 있는 자원(`pods`, `roles`)을 전부 볼 때 쓰는 옵션. 네임스페이스 밖 자원은 `-A` 없이도 전체가 보임.
+
+#### 2) 자주 쓰는 `verb` 3개 구분
+* **`get`**: 특정 이름 **1개** 조회 (`k get pod my-pod`)
+* **`list`**: **전체 목록** 조회 (`k get pods`)
+* **`watch`**: **실시간 변화** 감지 (`k get pods -w`)
+
+#### 3) 실전 명령어 (시험용)
+```bash
+# ClusterRole 생성 (서로 다른 API 그룹도 쉼표로 묶으면 자동 분리됨)
+k create clusterrole node-admin --verb=get,list,watch,create,delete --resource=nodes
+k create clusterrole storage-admin --verb=get,list,watch,create,delete --resource=persistentvolumes,storageclasses
+
+# ClusterRoleBinding 생성
+k create clusterrolebinding michelle-binding --clusterrole=node-admin --user=michelle
+
+# 권한 확인
+k auth can-i delete nodes --as=michelle
+```
+* **주의**: RBAC `resources`에는 `pv`, `sc` 같은 줄임말이나 대문자 단수형(`PersistentVolume`)이 안 되며, **소문자 복수형 전체 이름**(`persistentvolumes`, `storageclasses`)만 가능.
+* **실무 관리 팁**: 개인(`--user`)마다 바인딩을 추가하지 않고, **그룹(`--group=dev-team`)**에 한 번만 바인딩해 둔 뒤 사내 계정 시스템에서 그룹 멤버만 추가/제거함.
+
+---
+
+### 10.10 ServiceAccount & 토큰 마운트 보안 (Service Accounts)
+
+#### 1) `User` vs `ServiceAccount` (`sa`)
+* **`User`**: **사람**이 `kubectl`로 접속할 때 쓰는 계정 (`dev-user`, `michelle`).
+* **`ServiceAccount` (`sa`)**: **파드 안의 프로그램**(`fluentbit`, `prometheus`, 대시보드 등)이 `kube-apiserver`에 요청할 때 쓰는 계정.
+* 모든 네임스페이스에는 `default` ServiceAccount가 1개 자동 생성됨.
+
+#### 2) 왜 이번 랩처럼 `automountServiceAccountToken: false` + `projected` 볼륨을 쓰나? (보안 이유)
+* 기본값(`true`)이면 **모든 파드에 무조건** API 서버 접속 토큰(`/var/run/secrets/kubernetes.io/serviceaccount/token`)이 자동으로 꽂힘.
+* 만약 해커가 아무 파드(예: 웹서버) 하나를 뚫고 들어가면, 그 안에 꽂혀있는 토큰을 훔쳐 `kube-apiserver`를 공격할 수 있음.
+* 그래서 실무 보안 모범 사례(Best Practice)는:
+  1. `ServiceAccount`의 자동 마운트를 끄고 (`automountServiceAccountToken: false`)
+  2. 정말 API 서버 통신이 필요한 파드(`web-dashboard`)에만 `projected` 볼륨(`serviceAccountToken`)으로 직접 꽂아줌.
+
+#### 3) 실전 명령어 정리
+```bash
+# 1) ServiceAccount 생성
+k create serviceaccount dashboard-sa
+
+# 2) 일회성 토큰 발급 (수동 로그인 테스트용)
+k create token dashboard-sa
+
+# 3) Deployment에 ServiceAccount 지정 (한 줄 변경)
+k set serviceaccount deployment web-dashboard dashboard-sa
+# (참고: k set image / k set env 도 같은 방식)
+
+# 4) 자동 마운트 끄기
+k edit sa dashboard-sa   # automountServiceAccountToken: false 추가
+```
+
+---
+
+### 10.11 Image Security (Private Registry & imagePullSecrets)
+
+#### 1) 전체 흐름 (왜 이렇게 하나?)
+1. 회사 내부의 비공개(Private) 저장소에서 이미지를 받으려면 로그인이 필요함.
+2. **`docker-registry` 타입의 Secret**에 서버 주소, 아이디, 비밀번호를 저장해 둠.
+3. 파드 스펙(`spec.template.spec`)에 **`imagePullSecrets`**를 연결해 주면, 쿠버네티스가 그 로그인 정보를 꺼내서 이미지를 받아옴.
+
+#### 2) 이미지 주소 구조
+```text
+myprivateregistry.com:5000 / nginx : alpine
+└────── 저장소 주소 ──────┘   └이름┘  └태그(버전)┘
+```
+* 앞의 저장소 주소가 없으면 기본값 `docker.io/library/`에서 공개 이미지를 받음.
+* **실무 트러블슈팅**: 파드가 `ErrImagePull` / `ImagePullBackOff`로 멈추면, Private 저장소인데 `imagePullSecrets`가 빠졌거나 Secret 이름이 틀렸는지 확인.
+
+#### 3) 실전 명령어 & YAML
+```bash
+# 1) docker-registry Secret 생성 (이름: private-reg-cred)
+k create secret docker-registry private-reg-cred \
+  --docker-server=myprivateregistry.com:5000 \
+  --docker-username=dock_user \
+  --docker-password=dock_password
+
+# 2) 이미지 변경 (한 줄 또는 k edit deploy web)
+k set image deployment web nginx=myprivateregistry.com:5000/nginx:alpine
+```
+```yaml
+# Deployment의 spec.template.spec 아래에 추가
+    spec:
+      imagePullSecrets:
+      - name: private-reg-cred
+      containers:
+      - name: nginx
+        image: myprivateregistry.com:5000/nginx:alpine
+```
+
+---
+
+### 10.12 Security Contexts (`runAsUser` & `capabilities`)
+
+#### 1) 왜 쓰나? (출제 의도 & 실무)
+* 컨테이너는 기본값이 `root`(UID `0`)로 실행됨 → 보안상 일반 유저(`runAsUser: 1010`)로 제한하거나, `privileged: true` 대신 꼭 필요한 권한(`SYS_TIME`, `NET_ADMIN`)만 쪼개서 부여(`capabilities`).
+
+#### 2) 핵심 규칙 2가지
+1. **우선순위 (Pod vs Container)**:
+   * `spec.securityContext` (Pod 전체)와 `spec.containers[].securityContext` (특정 컨테이너) 둘 다 있으면 **Container 레벨이 Pod 레벨을 덮어씀 (Container > Pod)**.
+   * 컨테이너에 따로 없으면 Pod 레벨 값을 물려받음.
+2. **`capabilities` 위치 제한**:
+   * `capabilities`는 **Pod 레벨에 적을 수 없고, 반드시 Container 레벨에만** 적어야 함.
+
+#### 3) 실행 중인 파드 수정 & 검증 팁
+* 실행 중인 파드의 `securityContext`는 `k edit`으로 바꿀 수 없으므로, 추출 후 강제 재생성:
+  ```bash
+  k get pod ubuntu-sleeper -o yaml > ubuntu-sleeper.yaml
+  # 주의: 추출한 YAML 아래쪽에 기존 `securityContext: {}` 가 있으면 지워야 덮어쓰기 안 됨!
+  k replace --force -f ubuntu-sleeper.yaml
+  ```
+* **검증**: 숫자 UID(`1010` 등)는 이름이 없어서 `whoami`가 실패(`No such id`)하므로 **`k exec <파드> -- id`**로 확인.
+* `k exec -it <파드> -- bash`(들어가서 대화형 작업) vs `k exec <파드> -- id`(한 줄만 실행 후 바로 종료).
+* `capabilities` YAML:
+  ```yaml
+    containers:
+    - name: ubuntu
+      securityContext:
+        capabilities:
+          add: ["SYS_TIME", "NET_ADMIN"]
+  ```
+
+
+
+
+
 
 
 

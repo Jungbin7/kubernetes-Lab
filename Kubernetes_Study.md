@@ -70,6 +70,10 @@
   - 10.10 ServiceAccount & 토큰 마운트 보안 (Service Accounts)
   - 10.11 Image Security (Private Registry & imagePullSecrets)
   - 10.12 Security Contexts (`runAsUser` & `capabilities`)
+  - 10.13 Network Policies 기본 조회
+  - 10.14 Custom Resource Definition (CRD) & Custom Resource (CR)
+  - 10.15 Persistent Volumes & Claims (`hostPath`, PV, PVC 바인딩)
+  - 10.16 StorageClass (동적/수동 프로비저닝, `WaitForFirstConsumer`)
 
 ---
 
@@ -3158,6 +3162,113 @@ k set image deployment web nginx=myprivateregistry.com:5000/nginx:alpine
         capabilities:
           add: ["SYS_TIME", "NET_ADMIN"]
   ```
+
+---
+
+### 10.13 Network Policies 기본 조회
+
+* **`NetworkPolicy` (`netpol`) 조회**:
+  ```bash
+  kubectl get netpol -A          # 전체 네임스페이스 조회
+  kubectl get netpol             # 현재(default) 네임스페이스 조회
+  ```
+* 기본 랩에서는 `payroll-policy` 1개가 사전에 배포되어 있으며, `k get netpol -A --no-headers | wc -l`로 헤더 제외 개수를 바로 셀 수 있음.
+
+---
+
+### 10.14 Custom Resource Definition (CRD) & Custom Resource (CR)
+
+#### 1) 개념 3단 세트 (왜 쓰나?)
+* **CRD (설계도 / 신청서 양식)**: 쿠버네티스 기본 리소스(`Pod`, `Deployment`) 외에 사용자가 원하는 새 리소스 종류를 API에 등록.
+  * `spec.scope`: `Namespaced`(네임스페이스 안) 또는 `Cluster`(클러스터 전체) 둘 다 가능.
+  * `metadata.name`: 반드시 `<plural>.<group>` 형식 (예: `internals.datasets.kodekloud.com`).
+  * `openAPIV3Schema` (`Spec → Properties`): 이 리소스 YAML의 `spec:` 아래에 어떤 필드와 타입(`string`, `integer` 등)을 쓸 수 있는지 정의.
+* **CR (주문서 / 신청서 제출)**: 등록된 CRD 양식에 맞춰 실제로 만든 리소스 (`k apply -f custom.yaml`).
+* **Controller / Operator (요리사 파드)**: CR 주문서를 감시하다가 실제 작업(예: `cert-manager` 인증서 발급, `ArgoCD` 앱 배포)을 수행하는 파드. (`Deployment`/`Service`는 기본 내장 `kube-controller-manager`가 처리하고, CR은 외부 컨트롤러 파드가 처리.)
+
+#### 2) 실전 조회 & 작성 팁
+```bash
+# 등록된 CRD 목록 및 스키마(Properties) 확인
+k get crd
+k describe crd collectors.monitoring.controller   # Spec → Properties에서 spec 필드 확인
+
+# 커스텀 리소스 조회 (CRD에 정의된 shortNames 사용 가능)
+k get int
+```
+```yaml
+# 커스텀 리소스(CR) 작성 예시 (5번 문제)
+apiVersion: traffic.controller/v1
+kind: Global
+metadata:
+  name: datacenter
+spec:
+  dataField: 2
+  access: true
+```
+
+---
+
+### 10.15 Persistent Volumes & Claims (`hostPath`, PV, PVC 바인딩)
+
+#### 1) 컨테이너 접속 팁 (`bash` vs `sh`)
+* 가벼운 이미지(Alpine 등)는 `bash`가 없어서 `exec: "bash": executable file not found` 에러가 남 → **`k exec -it <파드> -- sh`** 사용.
+
+#### 2) `hostPath` 볼륨 (`volumes` vs `volumeMounts`)
+```text
+[호스트(노드)]                       [파드 안]
+/var/log/webapp   ◀── 연결 ──▶   /log
+(volumes: hostPath)             (volumeMounts: mountPath)
+```
+* `volumes.name`과 `volumeMounts.name`은 우리가 마음대로 짓는 연결고리 이름(예: `log-volume`)이며, **두 곳의 이름만 똑같으면** 서로 연결됨.
+* `hostPath` 폴더가 노드에 없더라도 파드를 띄우면 쿠버네티스가 자동으로 생성함.
+* `k get pod -o yaml`에서 위쪽 **`spec:`**만 우리가 수정하는 영역이고, 아래쪽 **`status:`**는 현재 상태 보고서이므로 무시하면 됨.
+* `hostPath` 문법 주의 (`hostPath:` 아래 한 줄 내려서 `path:`):
+  ```yaml
+    volumes:
+    - name: log-volume
+      hostPath:
+        path: /var/log/webapp
+  ```
+
+#### 3) PV vs PVC 바인딩 원리 & 트러블슈팅
+* **`create -f` vs `apply -f`**: 둘 다 YAML로 생성 가능(`pv`는 `k create pv` 명령어가 없어 YAML 작성 후 `apply -f` 사용).
+* **PV와 PVC의 이름은 달라도 됨** (`pv-log` ⇄ `claim-log-1`). 대신 아래 조건이 맞아야 **`Bound`** 됨:
+  1. **용량**: PVC 요청량 ≤ PV 용량 (`50Mi ≤ 100Mi` OK)
+  2. **Access Modes**: 일치해야 함 (`ReadWriteMany` vs `ReadWriteOnce` → 불일치 시 `Pending`)
+  3. **StorageClass**: 둘 다 같아야 함
+* **상태값 3가지**: `Available`(빈 땅) / `Pending`(짝 찾는 중) / `Bound`(1:1 연결 완료).
+* **`k describe pvc`에서 `Access Modes`가 빈칸으로 보일 때**: `Pending` 상태일 때는 빈칸으로 나오므로, 실제 요청한 `accessModes`를 보려면 **`k get pvc <이름> -o yaml`**로 확인.
+* PVC의 `accessModes` 등은 생성 후 수정이 안 되므로 수정 후 **`k replace --force -f <파일>`**로 삭제 후 재생성.
+
+---
+
+### 10.16 StorageClass (동적/수동 프로비저닝, `WaitForFirstConsumer`)
+
+#### 1) StorageClass (`sc`) 개념 (자판기 비유)
+* **PV만 쓸 때 (수동)**: 관리자가 미리 PV를 손으로 만들어 둬야 함.
+* **일반 StorageClass** (예: `rancher.io/local-path`): **자판기**. PVC만 요청하면 `PROVISIONER`가 PV를 자동으로 즉석 생성해서 연결.
+* **`kubernetes.io/no-provisioner`** (예: `local-storage`): **기계 없는 빈 진열대**. 동적 생성 미지원 → 관리자가 수동 PV를 만들어 둬야 함.
+  * 그래도 만드는 이유: ① `default` SC와 섞이지 않게 하는 이름표 역할 ② `WaitForFirstConsumer` 예약 규칙 적용.
+
+#### 2) `Provisioner`와 `VolumeBindingMode`
+* **`Provisioner`**: 실제로 어느 스토리지 엔진(Portworx, AWS EBS, 로컬 디스크 등)이 디스크를 만들어 주는지 나타내는 드라이버 이름 (`k get sc` / `k describe sc`).
+* **`VolumeBindingMode`**:
+  * `Immediate`: PVC 만들자마자 즉시 바인딩.
+  * **`WaitForFirstConsumer`**: 이 PVC를 사용하는 **파드가 스케줄링될 때까지** 바인딩을 미룸 (파드 뜨기 전엔 `Pending`이 정상).
+
+#### 3) StorageClass YAML 주의점 (`spec:` 없음!)
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: delayed-volume-sc
+provisioner: kubernetes.io/no-provisioner      # top-level 필드
+volumeBindingMode: WaitForFirstConsumer        # top-level 필드
+```
+
+
+
+
 
 
 

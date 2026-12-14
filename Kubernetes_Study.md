@@ -80,6 +80,14 @@
   - 10.20 Service Networking (3가지 IP 대역, `kube-proxy` 모드)
   - 10.21 CoreDNS & 서비스 DNS 규칙 (`Corefile`, `cluster.local`, `nslookup`)
   - 10.22 Ingress (`Ingress Controller` vs `Ingress` 리소스, `pathType`, `rewrite-target`)
+  - 10.23 Ingress Networking 2 (`Host` 기반 라우팅, TLS Termination, SSL Redirect)
+  - 10.24 Gateway API (`GatewayClass`, `Gateway`, `HTTPRoute`)
+  - 10.25 Cluster Installation using Kubeadm (4단계 전체 조립 흐름)
+  - 10.26 Installing Helm & 기본 명령어 (`--debug`, `$HELM_DEBUG`, `helm get`)
+  - 10.27 Using Helm to Deploy a Chart (검색, 저장소, 배포, 삭제)
+  - 10.28 Helm Upgrade & Rollback (`--version`, `helm history`, `REVISION`)
+  - 10.29 Managing Directories (Kustomize 기초 & 계층형 디렉터리 구조)
+  - 10.30 Kustomize Transformers (`labels`, `namePrefix`, `commonAnnotations`, `images`)
 
 ---
 
@@ -3438,6 +3446,300 @@ k create ingress critical-ingress -n critical-space \
   --annotation="nginx.ingress.kubernetes.io/rewrite-target=/"
 ```
 * **포트 주의**: Ingress 백엔드 포트는 파드의 컨테이너 포트(`8080`)가 아니라 **Service 포트(`8282`)**를 적어야 함.
+
+---
+
+### 10.23 Ingress Networking 2 (`Host` 기반 라우팅, TLS Termination, SSL Redirect)
+
+#### 1) 전체 트래픽 워크플로우 (`app.kodekloud.local` 예시)
+```text
+손님 접속 → service/traefik (NodePort) → pod/traefik (문지기, nginx 담당)
+  → web-app-ingress (규칙표 확인: host + tls + annotations)
+  → service/web-app:80 → pod/web-app
+```
+* **`k get all` 주의**: `all`은 "모든 네임스페이스"가 아니라 **현재 네임스페이스 안의** 주요 리소스(`Pod`, `Service`, `Deployment`, `ReplicaSet`)만 뜻함. 전체 네임스페이스는 `k get all -A` (`Secret`, `Ingress`는 별도 조회).
+
+#### 2) `k create ingress` 공식 (`--class`, `--rule`)
+```bash
+k create ingress web-app-ingress -n webapp \
+  --class=nginx \
+  --rule="app.kodekloud.local/*=web-app:80"
+```
+* **`--class=nginx`**: `spec.ingressClassName: nginx` 추가.
+* **`--rule="도메인/경로*=서비스:포트"`**: `/*`처럼 `*`를 붙이면 `Prefix`, 안 붙이면 `Exact`. (까먹으면 `k create ingress -h`로 예시 확인.)
+
+#### 3) TLS Termination (`spec.tls`) & SSL Redirect (`annotations`)
+* **TLS Termination**: 앞단 Ingress Controller(`traefik`)가 HTTPS 암호화를 풀어주고, 뒤쪽 `Service`에는 일반 HTTP로 넘겨주는 방식.
+  * 인증서(`tls.crt`, `tls.key`)는 같은 네임스페이스 안의 **`tls` Secret**(`app-tls`)에 보관 (`cert-manager` 또는 `openssl` + `k create secret tls`로 생성).
+  ```yaml
+  spec:
+    ingressClassName: nginx
+    tls:
+    - hosts:
+      - app.kodekloud.local
+      secretName: app-tls
+  ```
+* **HTTP → HTTPS 자동 리다이렉트 (`annotations`)**:
+  * 일반 리소스에서는 `annotations`가 단순 메모지만, Ingress에서는 문지기(`traefik`)가 추가 기능 스위치로 읽어감 (`"true"`처럼 반드시 문자열 따옴표 사용, 줄 내려서 들여쓰기).
+  ```bash
+  k annotate ingress web-app-ingress -n webapp nginx.ingress.kubernetes.io/ssl-redirect="true"
+  ```
+* **확인**: `k describe ingress -n webapp web-app-ingress` 및 `curl -Lk https://app.kodekloud.local` (`-L`: 리다이렉트 따라가기, `-k`: 사설 인증서 허용).
+
+---
+
+### 10.24 Gateway API (`GatewayClass`, `Gateway`, `HTTPRoute`)
+
+#### 1) Ingress 대비 장점 (왜 나왔나?)
+* 기존 `Ingress`는 HTTP/HTTPS만 지원하고, 고급 기능을 컨트롤러마다 다른 비표준 `annotations`로 처리해야 했음.
+* **Gateway API**는 **고급 라우팅**과 **멀티 프로토콜(`HTTP`, `HTTPS`, `TCP`, `UDP`, `gRPC`)**을 쿠버네티스 공식 표준으로 지원 (`ICMP`는 미지원).
+
+#### 2) 3단 구조 & 컨트롤러 동작 방식
+| 리소스 | 역할 | 범위 |
+| :--- | :--- | :--- |
+| **`GatewayClass`** | **어떤 컨트롤러(`controllerName`)가 구현할지** 정의 (= `IngressClass`) | Cluster-scoped (네임스페이스 없음) |
+| **`Gateway`** | **문 열기** (포트, 프로토콜, TLS, `allowedRoutes`) — 인프라 팀 담당 | Namespaced |
+| **`HTTPRoute`** | **리버스 프록시 길 안내** (`/wear` → `wear-service:8080`) — 개발 팀 담당 | Namespaced |
+
+* **`allowedRoutes` (`Gateway`)**: 어느 네임스페이스의 Route가 이 Gateway에 붙을 수 있는지 지정 (`from: All` / `Same` / `Selector`).
+* **컨트롤러 동작**: `nginx-gateway` 컨트롤러 파드가 `Gateway` 생성을 감지해 실제 프록시/포트를 열고(`Programmed: True`), `HTTPRoute`를 읽어 리버스 프록시 라우팅 규칙을 자동 반영함.
+
+#### 3) 실전 YAML (`Gateway` & `HTTPRoute`)
+```yaml
+# 1) Gateway (nginx-gateway 네임스페이스)
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: nginx-gateway
+  namespace: nginx-gateway
+spec:
+  gatewayClassName: nginx
+  listeners:
+  - name: http
+    protocol: HTTP
+    port: 80
+    allowedRoutes:
+      namespaces:
+        from: All
+---
+# 2) HTTPRoute (default 네임스페이스 → 다른 네임스페이스 Gateway에 연결)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: frontend-route
+  namespace: default
+spec:
+  parentRefs:
+  - name: nginx-gateway
+    namespace: nginx-gateway   # 다른 네임스페이스이므로 필수
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: frontend-svc
+      port: 80
+```
+* **설치 순서 (NGINX Gateway Fabric v1.6.1)**: Gateway API 표준 CRD (`v1.2.1`) → NGINX CRD → 컨트롤러 Deploy → `nginx-gateway` Service NodePort `30080`/`30081` 패치.
+
+---
+
+### 10.25 Cluster Installation using Kubeadm (4단계 전체 조립 흐름)
+
+빈 리눅스 서버 2대(`controlplane`, `node01`)를 연결해 하나의 쿠버네티스 클러스터로 조립하는 전 과정.
+
+#### 1단계: 재료와 공구 준비 (양쪽 노드)
+* **왜?**: 처음엔 둘 다 깡통 우분투 서버라서, 포크레인(`kubeadm`)·현장 반장(`kubelet`)·리모컨(`kubectl`)과 커널 네트워크 스위치를 먼저 켜야 함. (아직 조립 전이라 `k get nodes` 시 0개/에러.)
+* **커널 파라미터 (`sysctl`, 양쪽)**: `net.ipv4.ip_forward=1` 적용 후 `sudo sysctl --system` (패킷 포워딩 허용).
+* **저장소 등록 & 패키지 설치** (시험 시 공식 문서 `Installing kubeadm` 복사):
+  * `pkgs.k8s.io` 저장소 키/리스트 추가 후 `kubelet=1.37.0-1.1`, `kubeadm=1.37.0-1.1` 설치 + `apt-mark hold` (버전 고정).
+  * `kubectl`은 **`controlplane`에만** 설치 (`node01`은 제외).
+
+#### 2단계: 마스터 노드(본관) 세우기 (`controlplane`)
+* `kubeadm init`: 깡통 서버에 인증서(`/etc/kubernetes/pki/`)와 마스터 파드 4개(`/etc/kubernetes/manifests/`)를 최초 세팅.
+  ```bash
+  kubeadm init \
+    --apiserver-advertise-address=<controlplane-eth0-IP> \
+    --apiserver-cert-extra-sans=controlplane \
+    --pod-network-cidr=172.17.0.0/16 \
+    --service-cidr=172.20.0.0/16
+  ```
+* **`admin.conf` 복사 3줄** (`kubectl`이 기본으로 읽는 `~/.kube/config` 자리에 관리자 열쇠 복사):
+  ```bash
+  mkdir -p $HOME/.kube
+  sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+  sudo chown $(id -u):$(id -g) $HOME/.kube/config
+  ```
+* 출력된 `kubeadm join ...` 명령어(초대장) 확보 (나중에 재발급: `kubeadm token create --print-join-command`).
+
+#### 3단계: 워커 노드(별관) 합류시키기 (`node01`)
+* `ssh node01` 접속 후 아까 받은 `kubeadm join <master-ip>:6443 --token ... --discovery-token-ca-cert-hash ...` 실행 → `This node has joined the cluster` 확인 후 `exit`.
+* 이 시점엔 CNI가 아직 없어 `k get nodes`에서 두 노드 모두 `NotReady`가 정상.
+
+#### 4단계: 네트워크 도로(CNI) 깔아서 `Ready` 만들기
+* `kube-flannel.yml` 다운로드 후 2곳 수정:
+  1. `net-conf.json`의 `"Network"`를 `kubeadm init` 때 정한 **`172.17.0.0/16`**으로 변경.
+  2. `args:` 아래에 **`- --iface=eth0`** 추가 (노드 간 통신 랜카드 고정).
+* `kubectl apply -f kube-flannel.yml` → `kube-flannel-ds`와 `coredns`가 `Running`이 되면 두 노드 모두 **`Ready`** 전환.
+
+---
+
+### 10.26 Installing Helm & 기본 명령어 (`--debug`, `$HELM_DEBUG`, `helm get`)
+
+#### 1) Helm 개념 & 필수 조건
+* **Helm**: 쿠버네티스용 패키지 매니저(앱스토어). 복잡한 YAML 묶음(Chart)을 한 번에 설치/업그레이드/삭제.
+* **필수 조건**: `kubectl`처럼 `~/.kube/config`를 읽어 API 서버와 통신하므로 **쿠버네티스 클러스터가 먼저 설치되어 있어야 함**.
+* **설치 스크립트** (`controlplane`에만 설치):
+  ```bash
+  curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+  chmod 700 get_helm.sh
+  ./get_helm.sh
+  helm version
+  ```
+
+#### 2) 디버그 모드 & 도움말 팁
+* **환경 변수**: **`$HELM_DEBUG`** (디버그 모드 실행 여부 확인/설정, `helm --help | grep -i debug`).
+* **상세 출력(verbose output) 옵션**: **`--debug`** (`--verbose` 아님!). 에러 상세 원인과 실제 렌더링된 YAML 전체를 출력. (참고: `--dry-run`은 실제 설치 없이 모의 실행.)
+
+#### 3) `helm get <하위명령> <릴리즈>` (`helm get --help`)
+* **`values`**: 설치 시 넣은 설정값 (`replicas`, 포트 등)
+* **`manifest`**: 실제 생성된 쿠버네티스 YAML 전체
+* **`notes`**: 설치 직후 뜨는 사용 안내문
+* **`hooks`**: 설치 전/후 자동 실행 Hook 리소스
+* **`metadata`**: 릴리즈 기본/상태 정보
+* **`all`**: 위 정보 전부 (`output`은 없는 하위 명령어!)
+
+---
+
+### 10.27 Using Helm to Deploy a Chart (검색, 저장소, 배포, 삭제)
+
+#### 1) Chart vs Release 핵심 개념
+* **Chart**: 클러스터에서 앱/도구/서비스를 실행하는 데 필요한 모든 리소스 정의가 담긴 **Helm 패키지(설계도)**.
+* **Release**: 차트를 클러스터에 설치해 만든 **실행 인스턴스**. 같은 차트라도 릴리스 이름을 다르게 주면 **한 클러스터에 여러 번 중복 설치 가능**.
+* 설치된 릴리스는 클러스터 리소스(Deployment, Service, Secret 등)를 점유하고 이름 중복 에러(`cannot re-use a name that is still in use`)를 유발하므로, 안 쓰는 릴리스는 반드시 `helm uninstall`로 정리.
+
+#### 2) 검색 (`search hub` vs `search repo`)
+* **`helm search hub <키워드>`**: 내 노드에 저장소 추가 여부와 상관없이 **Artifact Hub 전체**를 검색.
+  * 결과 해석 시 `URL` 경로(`/packages/helm/<저장소>/...`)로 **공식 저장소**(예: `hashicorp`)와 제3자 복제 저장소(`warjiang`, `wenerme` 등)를 구분하고, `CHART VERSION`과 **`APP VERSION`** 열을 혼동하지 않도록 주의 (`helm search hub consul | head -n 5` 등).
+* **`helm search repo <키워드>`**: 내 노드에 `helm repo add`로 **미리 등록한 저장소 안만** 검색.
+
+#### 3) 저장소(Repository) & 릴리스(Release) 전체 흐름
+* **저장소 관리**:
+  ```bash
+  helm repo add bitnami https://charts.bitnami.com/bitnami   # 저장소 등록
+  helm repo list                                             # 등록된 저장소 목록
+  helm repo update                                           # 저장소 차트 목록 최신화
+  helm repo remove hashicorp                                 # 저장소 삭제
+  ```
+* **차트 설치 & 확인 & 삭제**:
+  ```bash
+  helm install amaze-surf bitnami/apache   # 릴리스 생성 (-n 없으면 default 네임스페이스)
+  helm list -A                             # 전체 네임스페이스 릴리스/버전 확인 (-a 추가 시 모든 상태)
+  helm status amaze-surf                   # 설치 시 뜬 STATUS, NOTES 다시 보기
+  helm get all amaze-surf                  # 릴리스 이름 인자 필수 (YAML/values/notes 전부 출력)
+  helm uninstall happy-browse              # 릴리스 삭제 (다른 네임스페이스면 -n <ns>)
+  ```
+
+---
+
+### 10.28 Helm Upgrade & Rollback (`--version`, `helm history`, `REVISION`)
+
+#### 1) 업그레이드 시 릴리스 개수 vs `REVISION`
+* 기존 릴리스를 여러 번 `helm upgrade`해도 **릴리스 개수(1개)는 그대로 유지**되며, 같은 릴리스 안에서 **`REVISION` 번호만 증가** (`1 → 2 → 3 → 4 ...`).
+* 특정 차트 버전으로 업그레이드할 때는 `--version`을 반드시 지정 (생략 시 최신 차트 버전이 적용됨).
+  ```bash
+  helm upgrade dazzling-web bitnami/nginx --version 18.3.6
+  ```
+
+#### 2) 롤백 (`helm rollback` & `helm history`)
+* **이력 조회**: `helm history <릴리스명>`으로 각 리비전 상태와 차트 버전 확인.
+* **롤백 실행**: 리비전 번호를 생략하면 **바로 직전 리비전**으로 되돌아감 (`helm rollback dazzling-web` = `helm rollback dazzling-web 3`).
+  ```bash
+  helm rollback dazzling-web
+  ```
+* **주의**: 롤백 시 `REVISION` 번호가 줄어드는 것이 아니라, **이전 상태를 복원한 새 리비전 번호(예: `4 → 5`)가 추가**됨.
+
+---
+
+### 10.29 Managing Directories (Kustomize 기초 & 계층형 디렉터리 구조)
+
+#### 1) Kustomize가 필요한 이유 ("YAML 복사 지옥" 해결)
+* 서비스가 커지면 `Deployment`, `Service`, `ConfigMap` 등 YAML이 수십 개로 늘어나고, `dev` · `staging` · `prod` 환경마다 조금씩 다른 값(`replicas`, 이미지 등)을 유지해야 함.
+* **Helm**이 `{{ }}` 템플릿 문법을 쓰는 것과 달리, **Kustomize**는 **`kubectl`에 기본 내장**되어 있으며 **순수 YAML 그대로** 공통 원본(`base`) + 환경별 변경분(`overlay`)을 합쳐서 배포.
+
+#### 2) 단일 `kustomization.yaml` → 계층형 구조로 개선
+* **단일 방식 (루트에만 작성)**: `k8s/kustomization.yaml` 하나에 `db/db-depl.yaml` 등 모든 파일 경로를 나열. (`apiVersion`, `kind`는 생략 가능.)
+* **계층형 방식 (실무 표준)**:
+  1. 각 하위 폴더(`db/`, `message-broker/`, `nginx/`) 안에 자기 폴더 파일만 담은 `kustomization.yaml`을 생성.
+  2. 루트(`k8s/kustomization.yaml`)에는 하위 폴더 이름만 나열:
+     ```yaml
+     resources:
+     - db
+     - message-broker
+     - nginx
+     ```
+  * Kustomize는 `resources`에 디렉터리가 있으면 그 안의 `kustomization.yaml`을 자동으로 찾아 읽음.
+
+#### 3) Kustomize 적용 명령어 (`-k` 주의!)
+* 일반 YAML 적용은 `-f`, **Kustomize 디렉터리 적용은 `-k`**:
+  ```bash
+  kubectl apply -k /root/code/k8s
+  ```
+
+---
+
+### 10.30 Kustomize Transformers (`labels`, `namePrefix`, `commonAnnotations`, `images`)
+
+#### 1) 개념 & 결과 미리보기 (`kustomize build`)
+* **Transformers**: 원본 Deployment/Service YAML을 직접 수정하지 않고, `kustomization.yaml`에 규칙만 추가해 리소스를 일괄 변환하는 기능.
+* **미리보기**: 클러스터에 적용(`apply`)하기 전에 변환 결과를 확인하려면:
+  ```bash
+  kustomize build /root/code/k8s
+  ```
+
+#### 2) 주요 Transformer 문법 정리
+* **공통 라벨 (`labels` / `commonLabels`)**:
+  ```yaml
+  labels:
+  - pairs:
+      sandbox: dev
+    includeSelectors: true
+  ```
+* **이름 접두사/접미사 (`namePrefix` / `nameSuffix`)**: 특정 폴더(`k8s/db/kustomization.yaml`)에 적으면 해당 범위 리소스 이름 앞에만 붙음.
+  ```yaml
+  namePrefix: data-
+  ```
+* **네임스페이스 일괄 지정 (`namespace`)**:
+  ```yaml
+  namespace: logging
+  ```
+* **공통 어노테이션 (`commonAnnotations`)**: 선택자(`Selector`)가 아닌 사람/도구 참고용 메타정보를 일괄 추가. (특정 폴더만 적용하려면 루트가 아닌 해당 하위 폴더 `kustomization.yaml`에 각각 추가.)
+  ```yaml
+  commonAnnotations:
+    owner: bob@gmail.com
+  ```
+* **이미지/태그 교체 (`images`)**:
+  * 이미지 이름 변경 (`newName`):
+    ```yaml
+    images:
+    - name: postgres
+      newName: mysql
+    ```
+  * 태그만 변경 (`newTag`): 숫자처럼 보이는 태그는 YAML이 숫자로 해석해 실패하므로 **반드시 따옴표로 감싸 문자열로 작성**.
+    ```yaml
+    images:
+    - name: nginx
+      newTag: "1.23"
+    ```
+
+
+
+
+
+
+
+
 
 
 

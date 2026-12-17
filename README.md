@@ -8,7 +8,7 @@ Kubernetes 핵심 개념, 리소스 구조, 실전 YAML/CLI 레퍼런스를 **�
 | # | 주제 (Module) | 레슨 수 | 문서 |
 | :--- | :--- | :---: | :--- |
 | 01 | Core Concepts (PODs, ReplicaSet, Deployment, Namespace, Service, Imperative) | 6 | [01-Core-Concepts/](./docs/01-Core-Concepts/) (`01-Pods` ~ `06-Imperative-Commands`) |
-| 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling.md](./docs/02-Scheduling.md) |
+| 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling/](./docs/02-Scheduling/) (`01-Manual-Scheduling` ~ `08-Priority-Classes`) |
 | 03 | Logging and Monitoring (Cluster Components, Application Logs) | 2 | [03-Logging-Monitoring.md](./docs/03-Logging-Monitoring.md) |
 | 04 | Application Lifecycle Management (Rolling Update, Command/Args, Env/Secret, Multi-Container, Scaling/HPA/VPA) | 10 | [04-App-Lifecycle.md](./docs/04-App-Lifecycle.md) |
 | 05 | Cluster Maintenance (OS/Cluster Upgrade, ETCD Backup & Restore) | 3 | [05-Cluster-Maintenance.md](./docs/05-Cluster-Maintenance.md) |
@@ -19,10 +19,10 @@ Kubernetes 핵심 개념, 리소스 구조, 실전 YAML/CLI 레퍼런스를 **�
 | 10 | Helm & Kustomize Basics (Helm 3 + Kustomize 5) | 8 | [10-Helm-Kustomize.md](./docs/10-Helm-Kustomize.md) |
 | 11 | Troubleshooting & Other Topics (App/ControlPlane/Worker/Network Failure, JSONPath) | 5 | [11-Troubleshooting-JSONPath.md](./docs/11-Troubleshooting-JSONPath.md) |
 
-## 모의고사 및 아카이브
-- [Mock Exam 1](./Kubernetes_Mock_1.md)
-- [Mock Exam 2](./Kubernetes_Mock_2.md)
-- [통합 원본 노트 아카이브 (Kubernetes_Study.md)](./Kubernetes_Study.md)
+## 종합 아카이브
+- [시나리오 1](./Kubernetes_Mock_1.md)
+- [시나리오 2](./Kubernetes_Mock_2.md)
+- [통합 원본 노트 아카이브](./Kubernetes_Study.md)
 
 ## 문서 작성 원칙
 1. **상위 → 하위 개념 구조**: 개별 문제 풀이나 오답 나열이 아니라, 개념의 존재 이유와 상위·하위 리소스 관계를 공식 문서처럼 서술합니다.

@@ -1,16 +1,16 @@
 # 06. Security
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: View Certificate Details
-- [ ] Practice Test: Certificates API
-- [ ] Practice Test: KubeConfig
-- [ ] Practice Test: Role Based Access Controls
-- [ ] Practice Test: Cluster Roles
-- [ ] Practice Test: Service Accounts
-- [ ] Practice Test: Image Security
-- [ ] Practice Test: Security Contexts
-- [ ] Practice Test: Network Policies
-- [ ] Practice Test: Custom Resource Definition
+## 학습 체크리스트
+- [ ] View Certificate Details
+- [ ] Certificates API
+- [ ] KubeConfig
+- [ ] Role Based Access Controls
+- [ ] Cluster Roles
+- [ ] Service Accounts
+- [ ] Image Security
+- [ ] Security Contexts
+- [ ] Network Policies
+- [ ] Custom Resource Definition
 
 ---
 

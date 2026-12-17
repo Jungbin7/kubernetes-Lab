@@ -1,8 +1,8 @@
 # 03. Logging and Monitoring
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: Monitor Cluster Components
-- [ ] Practice Test: Managing Application Logs
+## 학습 체크리스트
+- [ ] Monitor Cluster Components
+- [ ] Managing Application Logs
 
 ---
 

@@ -45,6 +45,12 @@ spec:
 | `spec.selector.matchLabels` | **관리 대상 Pod 검색 조건** | 이 Deployment와 하위 ReplicaSet이 어떤 라벨을 가진 Pod를 관리할지 지정합니다. |
 | `spec.template.metadata.labels` | **생성될 Pod** | 새로 생성되는 Pod에 실제로 부여되는 라벨입니다. `matchLabels`와 반드시 일치해야 합니다. |
 
+### `selector`와 `template`의 관계
+마트 진열대에 비유하면 두 필드의 역할이 명확히 구분됩니다.
+* **`selector`는 확인 기준입니다**: 진열대에 `app: frontend` 라벨을 단 Pod가 현재 몇 개 있는지 세는 기준입니다.
+* **`template`은 생산 설계도입니다**: 목표 개수인 `replicas`보다 부족할 때, 새로 생성해 채워 넣을 Pod의 사양서입니다.
+* 새로 태어나는 Pod는 바로 `template.metadata.labels`에 적힌 라벨을 그대로 달고 생성됩니다. 따라서 `selector.matchLabels`와 `template.metadata.labels`가 일치해야만 Deployment가 자신이 만든 Pod를 정상적으로 인식하고 개수를 유지할 수 있습니다.
+
 ---
 
 ## 3. `kubectl get deploy` 상태 컬럼 해석

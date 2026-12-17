@@ -1,14 +1,14 @@
 # 10. Helm & Kustomize Basics
 
-## 랩 진행 체크리스트
-- [ ] Lab: Installing Helm
-- [ ] Lab: using Helm to deploy a chart
-- [ ] Lab: upgrading a helm chart
-- [ ] Lab: Managing Directories(Kustomize)
-- [ ] Lab: Transformers
-- [ ] Lab: Patches
-- [ ] Lab: Overlay
-- [ ] Lab: Components
+## 학습 체크리스트
+- [ ] Installing Helm
+- [ ] using Helm to deploy a chart
+- [ ] upgrading a helm chart
+- [ ] Managing Directories(Kustomize)
+- [ ] Transformers
+- [ ] Patches
+- [ ] Overlay
+- [ ] Components
 
 ---
 

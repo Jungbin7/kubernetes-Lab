@@ -1,7 +1,7 @@
 # 09. Install Kubernetes the kubeadm way
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: Cluster Installation using Kubeadm
+## 학습 체크리스트
+- [ ] Cluster Installation using Kubeadm
 
 ---
 

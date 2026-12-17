@@ -75,7 +75,7 @@ spec:
                 operator: Exists
 ```
 
-### 작성 및 디버깅 팁
+### 작성 시 주의사항
 1. **Deployment 내 위치**: Deployment에는 `spec`이 두 번 나옵니다. `affinity`는 바깥 `spec`이 아니라 `spec.template.spec` 아래에, 즉 `containers`와 같은 들여쓰기 수준에 넣어야 합니다.
 2. **`operator` 누락 주의**: `matchExpressions`에서 `operator`는 필수 항목입니다.
 3. **`values`는 배열**: 필드 이름이 복수형인 `values`이므로 문자열이 아니라 `- blue`처럼 하이픈 리스트로 작성해야 합니다.

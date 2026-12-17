@@ -1,14 +1,14 @@
 # 08. Networking
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: Explore Environment
-- [ ] Practice Test: CNI
-- [ ] Practice Test: Networking CNIs
-- [ ] Practice Test: Service Networking
-- [ ] Practice Test: CoreDNS in Kubernetes
-- [ ] Practice Test: CKA - Ingress Networking - 1
-- [ ] Practice Test: CKA - Ingress Networking - 2
-- [ ] Lab: Gateway API
+## 학습 체크리스트
+- [ ] Explore Environment
+- [ ] CNI
+- [ ] Networking CNIs
+- [ ] Service Networking
+- [ ] CoreDNS in Kubernetes
+- [ ] Ingress Networking - 1
+- [ ] Ingress Networking - 2
+- [ ] Gateway API
 
 ---
 

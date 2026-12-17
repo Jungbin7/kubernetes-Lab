@@ -1,9 +1,9 @@
 # 07. Storage
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: CSI Volume Expansion
-- [ ] Practice Test: Persistent Volume Claims
-- [ ] Practice Test: Storage Class
+## 학습 체크리스트
+- [ ] CSI Volume Expansion
+- [ ] Persistent Volume Claims
+- [ ] Storage Class
 
 ---
 

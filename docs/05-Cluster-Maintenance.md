@@ -1,9 +1,9 @@
 # 05. Cluster Maintenance
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: OS Upgrades
-- [ ] Practice Test: Cluster Upgrade Process
-- [ ] Practice Test: Backup and Restore Methods
+## 학습 체크리스트
+- [ ] OS Upgrades
+- [ ] Cluster Upgrade Process
+- [ ] Backup and Restore Methods
 
 ---
 

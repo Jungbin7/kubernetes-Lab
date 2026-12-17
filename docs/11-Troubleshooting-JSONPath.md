@@ -1,11 +1,11 @@
 # 11. Troubleshooting & Other Topics
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: Application Failure
-- [ ] Practice Test: Control Plane Failure
-- [ ] Practice Test: Worker Node Failure
-- [ ] Practice Test: Troubleshoot Network
-- [ ] Practice Test: JSON Path in Kubernetes
+## 학습 체크리스트
+- [ ] Application Failure
+- [ ] Control Plane Failure
+- [ ] Worker Node Failure
+- [ ] Troubleshoot Network
+- [ ] JSON Path in Kubernetes
 
 ---
 

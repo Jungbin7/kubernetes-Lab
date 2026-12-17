@@ -1,16 +1,16 @@
 # 04. Application Lifecycle Management
 
-## 랩 진행 체크리스트
-- [ ] Practice Test: Rolling Updates and Rollbacks
-- [ ] Practice Test: Commands and Arguments
-- [ ] Practice Test: Env Variables
-- [ ] Practice Test: Secrets
-- [ ] Practice Test: Multi Container PODs
-- [ ] Practice Test: Init Containers
-- [ ] Lab: Manual Scaling
-- [ ] Lab: HPA
-- [ ] Lab: Install VPA
-- [ ] Lab: Modifying CPU resources in VPA
+## 학습 체크리스트
+- [ ] Rolling Updates and Rollbacks
+- [ ] Commands and Arguments
+- [ ] Env Variables
+- [ ] Secrets
+- [ ] Multi Container PODs
+- [ ] Init Containers
+- [ ] Manual Scaling
+- [ ] HPA
+- [ ] Install VPA
+- [ ] Modifying CPU resources in VPA
 
 ---
 

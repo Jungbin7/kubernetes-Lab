@@ -7,7 +7,7 @@ Kubernetes 핵심 개념, 리소스 구조, 실전 YAML/CLI 레퍼런스를 **�
 
 | # | 주제 (Module) | 레슨 수 | 문서 |
 | :--- | :--- | :---: | :--- |
-| 01 | Core Concepts (PODs, ReplicaSet, Deployment, Namespace, Service, Imperative) | 6 | [01-Core-Concepts/](./docs/01-Core-Concepts/) (`01-Pods`, `02-ReplicaSets`, `03-Deployments`, `04-Namespaces`, `05-Services`) |
+| 01 | Core Concepts (PODs, ReplicaSet, Deployment, Namespace, Service, Imperative) | 6 | [01-Core-Concepts/](./docs/01-Core-Concepts/) (`01-Pods` ~ `06-Imperative-Commands`) |
 | 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling.md](./docs/02-Scheduling.md) |
 | 03 | Logging and Monitoring (Cluster Components, Application Logs) | 2 | [03-Logging-Monitoring.md](./docs/03-Logging-Monitoring.md) |
 | 04 | Application Lifecycle Management (Rolling Update, Command/Args, Env/Secret, Multi-Container, Scaling/HPA/VPA) | 10 | [04-App-Lifecycle.md](./docs/04-App-Lifecycle.md) |

@@ -25,8 +25,13 @@
 | **`Never`** | 자신보다 낮은 우선순위 Pod가 실행 중이어도 쫓아내지 않고, 빈 자리가 생길 때까지 `Pending` 상태로 대기합니다. |
 
 ### 2) `globalDefault`
-* `true`로 설정하면 `priorityClassName`을 지정하지 않은 모든 새 Pod에 이 클래스가 기본 적용됩니다.
-* 클러스터 전체에서 최대 1개만 `true`로 지정할 수 있으며, 일반 클래스를 만들 때는 `false`로 둡니다.
+`priorityClassName`을 따로 적지 않고 Pod를 생성했을 때 어떤 기본 우선순위를 줄지 결정하는 옵션입니다.
+
+* **`globalDefault: true`인 클래스가 없는 경우**: `priorityClassName`을 생략하고 만든 모든 새 Pod의 기본 `priority` 값은 `0`이 됩니다.
+* **`globalDefault: true`인 클래스가 있는 경우**: 예를 들어 `value: 1000`, `globalDefault: true`인 클래스를 만들어 두면, 앞으로 `priorityClassName`을 적지 않고 새로 생성하는 모든 Pod에 이 클래스와 `priority: 1000`이 자동으로 적용됩니다.
+* **신규 Pod에만 적용**: 이미 클러스터에서 실행 중인 기존 Pod에는 소급 적용되지 않으며, 설정 이후 새로 생성되는 Pod부터 적용됩니다.
+* **클러스터당 최대 1개 제한**: 기본값이 두 개 이상 존재하면 어떤 클래스를 기본 적용할지 모호해지므로, 클러스터 전체에서 1개만 `true`로 지정할 수 있습니다.
+* **`high-priority` 같은 특수 클래스는 `false` 유지**: 높은 우선순위 클래스를 `true`로 두면 별도 지정 없이 만든 일반 Pod까지 전부 높은 우선순위를 받아 기존 Pod를 퇴출시킬 수 있으므로, 필요한 Pod에만 직접 지정하도록 `false`로 둡니다.
 
 ---
 
@@ -60,7 +65,10 @@ kubectl describe pc system-node-critical
 ---
 
 ## 5. Pod에 PriorityClass 적용 및 수정 절차
-PriorityClass는 라벨 셀렉터로 연결하지 않고, Pod의 `spec.priorityClassName`에 PriorityClass의 `metadata.name`을 직접 지정해 연결합니다.
+PriorityClass는 별도의 `PriorityClass` 리소스를 먼저 클러스터에 등록해 둔 뒤, **Pod YAML의 `spec.priorityClassName`에 그 이름(`metadata.name`)을 지정해 연결**합니다.
+
+* **점수 숫자를 직접 적지 않는 이유**: Pod YAML에 `priority: 100000`처럼 숫자를 직접 작성하면 API 서버가 생성을 거부합니다. 대신 `priorityClassName`으로 클래스 이름만 지정하면, API 서버가 해당 `PriorityClass`를 조회해 `priority` 숫자와 `preemptionPolicy`를 자동으로 채워 넣습니다.
+* **`priorityClassName`을 생략한 경우**: `globalDefault: true`로 지정된 클래스가 있으면 그 클래스가 적용되고, 없으면 기본 우선순위 값인 `0`이 부여됩니다. `globalDefault: false`로 만든 `high-priority` 같은 클래스는 Pod에서 이름으로 호출할 때만 적용됩니다.
 
 ```yaml
 apiVersion: v1

@@ -8,8 +8,8 @@
 | # | 주제 | 구성 | 문서 |
 | :--- | :--- | :---: | :--- |
 | 01 | Core Concepts (PODs, ReplicaSet, Deployment, Namespace, Service, Imperative) | 6 | [01-Core-Concepts/](./docs/01-Core-Concepts/) (`01-Pods` ~ `06-Imperative-Commands`) |
-| 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling/](./docs/02-Scheduling/) (`01-Manual-Scheduling` ~ `08-Priority-Classes`) |
-| 03 | Logging and Monitoring (Cluster Components, Application Logs) | 2 | [03-Logging-Monitoring.md](./docs/03-Logging-Monitoring.md) |
+| 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling/](./docs/02-Scheduling/) (`01-Manual-Scheduling` ~ `10-Admission-Controllers`) |
+| 03 | Logging and Monitoring (Cluster Components, Application Logs) | 2 | [03-Logging-Monitoring/](./docs/03-Logging-Monitoring/) (`01-Monitor-Cluster-Components`, `02-Managing-Application-Logs`) |
 | 04 | Application Lifecycle Management (Rolling Update, Command/Args, Env/Secret, Multi-Container, Scaling/HPA/VPA) | 10 | [04-App-Lifecycle.md](./docs/04-App-Lifecycle.md) |
 | 05 | Cluster Maintenance (OS/Cluster Upgrade, ETCD Backup & Restore) | 3 | [05-Cluster-Maintenance.md](./docs/05-Cluster-Maintenance.md) |
 | 06 | Security (Certificates, KubeConfig, RBAC, ServiceAccount, ImagePullSecrets, SecurityContext, NetworkPolicy, CRD) | 10 | [06-Security.md](./docs/06-Security.md) |

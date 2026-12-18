@@ -99,7 +99,7 @@
 
 #### 2) 단일 `kustomization.yaml` → 계층형 구조로 개선
 * **단일 방식 (루트에만 작성)**: `k8s/kustomization.yaml` 하나에 `db/db-depl.yaml` 등 모든 파일 경로를 나열. (`apiVersion`, `kind`는 생략 가능.)
-* **계층형 방식 (실무 표준)**:
+* **계층형 방식 (표준)**:
   1. 각 하위 폴더(`db/`, `message-broker/`, `nginx/`) 안에 자기 폴더 파일만 담은 `kustomization.yaml`을 생성.
   2. 루트(`k8s/kustomization.yaml`)에는 하위 폴더 이름만 나열:
      ```yaml

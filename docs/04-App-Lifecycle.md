@@ -79,7 +79,7 @@ kubectl rollout restart deployment/frontend
 kubectl patch deployment frontend -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
 ```
 * **결론**: `patch`는 JSON 중괄호와 따옴표 오타가 나기 쉬우므로 **외우실 필요가 전혀 없습니다.**
-* 실전과 시험에서는 아래 3가지만 사용해도 모든 문제를 100% 풀 수 있습니다:
+* 자주 쓰는 명령은 아래 3가지만 사용해도 모든 문제를 100% 풀 수 있습니다:
   1. 이미지만 바꿀 때 ➔ `kubectl set image`
   2. Deployment/Service 설정을 바꿀 때 ➔ `kubectl edit`
   3. 단독 Pod의 수정 불가 필드를 바꿀 때 ➔ YAML 추출 후 `kubectl replace --force`
@@ -158,11 +158,11 @@ spec:
 | **ServiceAccount** | `kubectl create sa my-sa` | 파드용 신분증 생성 |
 | **Job / CronJob** | `kubectl create job j1 --image=busybox -- sleep 5` | 배치 작업 생성 (`cronjob`은 `--schedule="*/5 * * * *"` 추가) |
 
-* **시험장 치트키**: 옵션 이름이 기억나지 않을 때는 **`kubectl create <리소스명> -h`**를 치면 화면 맨 아래 `Examples:`에 실전 예시가 그대로 출력됩니다.
+* **명령어 조회**: 옵션 이름이 기억나지 않을 때는 **`kubectl create <리소스명> -h`**를 치면 화면 맨 아래 `Examples:`에 예시가 그대로 출력됩니다.
 
 ---
 
-#### 3) `--from-literal` 명령어와 파드 연결(`valueFrom`) 실전 변환 비교
+#### 3) `--from-literal` 명령어와 파드 연결(`valueFrom`) 변환 비교
 
 ##### (1) `--from-literal`이 실제로 생성하는 YAML 모습
 ```bash
@@ -318,7 +318,7 @@ args: ["while true; do date >> /var/log/app.log; sleep 5; done"]
 
 ---
 
-#### 5) 공식 문서 4대 조합 규칙 및 실무 표준 패턴
+#### 5) 공식 문서 4대 조합 규칙 및 표준 패턴
 
 ##### (1) 도커 이미지(`ENTRYPOINT` / `CMD`)와 쿠버네티스(`command` / `args`) 조합 규칙
 | 도커 이미지 | 쿠버네티스 YAML 설정 | 실제 실행 결과 |
@@ -328,10 +328,10 @@ args: ["while true; do date >> /var/log/app.log; sleep 5; done"]
 | `ENTRYPOINT` + `CMD` | **`command`만 지정** | 이미지 기본값 전부 무시하고 내 `command`만 실행 |
 | `ENTRYPOINT` + `CMD` | **`command` + `args` 둘 다 지정** | 이미지 기본값 전부 무시하고 내 `command` + `args` 실행 |
 
-##### (2) 실무 오픈소스(Prometheus, ArgoCD, Ingress-Nginx) 표준 패턴
-실무에서는 실행 바이너리를 `command`에 두거나 생략하고, `--config`, `--port` 같은 수많은 실행 플래그들을 **`args` 아래에 하이픈(`-`) 리스트로 나열**하여 한 줄씩 관리합니다:
+##### (2) 오픈소스(Prometheus, ArgoCD, Ingress-Nginx) 표준 패턴
+실행 바이너리를 `command`에 두거나 생략하고, `--config`, `--port` 같은 수많은 실행 플래그들을 **`args` 아래에 하이픈(`-`) 리스트로 나열**하여 한 줄씩 관리합니다:
 ```yaml
-# ArgoCD 실무 배포 패턴 예시
+# ArgoCD 배포 패턴 예시
 containers:
   - name: argocd-server
     image: quay.io/argoproj/argocd:v2.9.3
@@ -378,7 +378,7 @@ spec:
 #### (4) 네이티브 사이드카(Native Sidecar, v1.29+) 로깅 파이프라인
 * **동작 원리**: `spec.initContainers` 안에 **`restartPolicy: Always`**를 지정하면, 일반 초기화 컨테이너와 달리 종료되지 않고 메인 컨테이너보다 먼저 켜진 뒤 파드가 살아있는 동안 계속 유지됩니다.
 * **로그 전달 흐름**: `app` 컨테이너(`/log/app.log` 기록) ➔ 공유 볼륨 `log-volume` ➔ `sidecar` (`filebeat`, `/var/log/event-simulator` 마운트) ➔ `Elasticsearch:9200` ➔ `Kibana` UI 조회.
-* **실전 YAML 추가 패턴**:
+* **YAML 추가 패턴**:
   ```yaml
   spec:
     initContainers:
@@ -488,11 +488,11 @@ status:                       # apply 전에는 0/null, 배포 후 현재 상태
    ```bash
    kubectl apply -f /root/autoscale.yml
    ```
-* 두 방법은 완전히 동일한 HPA 객체를 생성하므로, 실전에서는 **둘 중 편한 방법 1가지만 실행**하면 됩니다. (조회 단축어: `kubectl get hpa`)
+* 두 방법은 완전히 동일한 HPA 객체를 생성하므로,에서는 **둘 중 편한 방법 1가지만 실행**하면 됩니다. (조회 단축어: `kubectl get hpa`)
 
 ---
 
-#### 4) 실전 트러블슈팅: HPA `TARGETS`가 `<unknown>/80%`로 뜰 때
+#### 4) 트러블슈팅: HPA `TARGETS`가 `<unknown>/80%`로 뜰 때
 * **원인**: 대상 파드(Deployment)에 **`resources.requests.cpu`가 빠져 있음**.
 * **이유**: HPA의 CPU %는 $\frac{\text{현재 실제 CPU 사용량}}{\texttt{requests.cpu}\text{ (분모)}}$로 계산하므로, 분모(`requests.cpu`)가 없으면 나눗셈이 불가능해 `<unknown>`으로 표시됩니다.
 * **진단 명령어**:
@@ -504,9 +504,9 @@ status:                       # apply 전에는 0/null, 배포 후 현재 상태
 
 ---
 
-#### 5) HPA와 Deployment `replicas` 우선순위 및 실무 운영 규칙
+#### 5) HPA와 Deployment `replicas` 우선순위 및 운영 규칙
 * **HPA의 우선 제어**: Deployment YAML에 `replicas: 7`이 적혀 있어도, HPA(`maxReplicas: 3`)가 붙어 있으면 `apply` 직후 잠깐 7로 늘어나려다 HPA가 즉시 개입해 `3`으로 깎아내립니다. 이후 실제 CPU 사용률이 `0%/80%`로 낮으면 HPA가 최소치(`MINPODS: 1`)까지 자동으로 줄입니다.
-* **실무 규칙**: HPA를 연결해 운영하는 Deployment YAML 파일에서는 배포할 때마다 파드 수가 튀는 현상을 막기 위해 **`spec.replicas` 필드를 아예 생략**하는 것이 정석입니다.
+* **규칙**: HPA를 연결해 운영하는 Deployment YAML 파일에서는 배포할 때마다 파드 수가 튀는 현상을 막기 위해 **`spec.replicas` 필드를 아예 생략**하는 것이 정석입니다.
 
 ---
 
@@ -558,7 +558,7 @@ kubectl -n kube-system get pods | grep vpa
 
 ---
 
-#### 5) VPA 실전 트러블슈팅: `"Too few replicas"` 안전장치
+#### 5) VPA 트러블슈팅: `"Too few replicas"` 안전장치
 
 * **증상 (`vpa-updater` 로그)**:
   ```bash

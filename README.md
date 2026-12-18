@@ -1,11 +1,11 @@
-# Kubernetes CKA Reference & Study Docs
+# Kubernetes Study & Reference
 
-Kubernetes 핵심 개념, 리소스 구조, 실전 YAML/CLI 레퍼런스를 **공식 문서(Official Docs) 스타일**로 체계화한 학습 저장소입니다.  
-각 단원은 **상위 아키텍처 개념 → 핵심 오브젝트 및 YAML 명세 → `kubectl` 레퍼런스 → 공식 문서 링크** 순으로 정리됩니다.
+쿠버네티스의 핵심 개념, 리소스 구조, YAML 명세 및 `kubectl` 명령어를 체계적으로 정리한 학습 기록 저장소입니다.  
+각 단원은 **핵심 개념 → 오브젝트 및 YAML 명세 → `kubectl` 명령어** 순으로 정리되어 있습니다.
 
-## 커리큘럼별 레퍼런스
+## 주제별 정리
 
-| # | 주제 (Module) | 레슨 수 | 문서 |
+| # | 주제 | 구성 | 문서 |
 | :--- | :--- | :---: | :--- |
 | 01 | Core Concepts (PODs, ReplicaSet, Deployment, Namespace, Service, Imperative) | 6 | [01-Core-Concepts/](./docs/01-Core-Concepts/) (`01-Pods` ~ `06-Imperative-Commands`) |
 | 02 | Scheduling (Manual, Labels, Taints/Tolerations, Affinity, DaemonSet, Static Pod, Priority, Admission) | 11 | [02-Scheduling/](./docs/02-Scheduling/) (`01-Manual-Scheduling` ~ `08-Priority-Classes`) |
@@ -24,7 +24,7 @@ Kubernetes 핵심 개념, 리소스 구조, 실전 YAML/CLI 레퍼런스를 **�
 - [시나리오 2](./Kubernetes_Mock_2.md)
 - [통합 원본 노트 아카이브](./Kubernetes_Study.md)
 
-## 문서 작성 원칙
-1. **상위 → 하위 개념 구조**: 개별 문제 풀이나 오답 나열이 아니라, 개념의 존재 이유와 상위·하위 리소스 관계를 공식 문서처럼 서술합니다.
-2. **검증된 YAML & CLI**: 실전에서 바로 참고할 수 있는 표준 매니페스트와 `kubectl` 명령어, 핵심 주의사항을 함께 기록합니다.
-3. **공식 문서 연결**: 각 주제마다 Kubernetes 공식 레퍼런스 링크를 포함합니다.
+## 정리 원칙
+1. **상위 → 하위 개념 구조**: 각 리소스의 역할과 상위·하위 관계를 중심으로 서술합니다.
+2. **YAML & CLI 명세**: 표준 매니페스트와 `kubectl` 명령어, 주요 주의사항을 함께 기록합니다.
+3. **참고 링크**: 각 주제마다 관련 참고 문서 링크를 포함합니다.

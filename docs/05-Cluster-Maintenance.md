@@ -17,19 +17,19 @@
 
 #### 1) 기능 영역별 분류 총괄표
 
-| 영역 | 공식 인터페이스 명칭 | 대표 도구 | 역할 요약 | 실무 필수도 |
+| 영역 | 공식 인터페이스 명칭 | 대표 도구 | 역할 요약 | 필수도 |
 | :--- | :--- | :--- | :--- | :---: |
 | **네트워크** | **CNI** (Container Network Interface) | Calico, Flannel, Cilium, AWS VPC CNI | 파드에 가상 사설 IP를 부여하고 파드 간 통신 터널 개통 | **필수 (없으면 통신 불가)** |
 | **스토리지** | **CSI** (Container Storage Interface) | Longhorn, AWS EBS CSI, NFS Provisioner | 외장 디스크를 동적으로 생성하여 파드에 연결 | **필수 (DB/상태 저장용)** |
 | **외부 진입** | **Ingress Controller** | Ingress-Nginx, Traefik, Envoy | 단일 IP로 들어오는 도메인(L7)을 파드별로 분배 | **필수 (웹 서비스 노출용)** |
 | **패키지 관리**| - | Helm, Kustomize | 수십 개의 YAML을 묶어서 원클릭 설치 및 버전 관리 | **필수 (배포 표준)** |
 | **지속적 통합**| **CI** (Continuous Integration) | Jenkins, GitHub Actions, GitLab CI | 소스코드 빌드, 테스트, 도커 이미지 생성 및 저장소 푸시 | 환경별 선택 |
-| **지속적 배포**| **CD / GitOps** | ArgoCD, FluxCD | Git의 YAML 변경 사항을 감지하여 클러스터에 자동 반영 | **실무 준필수** |
+| **지속적 배포**| **CD / GitOps** | ArgoCD, FluxCD | Git의 YAML 변경 사항을 감지하여 클러스터에 자동 반영 | **준필수** |
 | **지표 모니터링**| - | Prometheus, Grafana | CPU/메모리/네트워크 지표 수집 및 시각화 대시보드 | **필수 (운영 감시용)** |
 | **로그 수집** | - | Loki + Promtail, Fluent Bit, OpenTelemetry | 파드 콘솔 출력 로그 수집 및 검색 | **필수 (장애 추적용)** |
 | **서비스 메시**| **Service Mesh** | Istio, Linkerd, Cilium Mesh | 파드 간 통신 암호화(mTLS), 트래픽 라우팅, 분산 추적 | 고급 (대규모 환경) |
 | **보안/인증서**| - | Cert-Manager, Kyverno, Falco | 무료 HTTPS(Let's Encrypt) 자동 갱신 및 보안 규칙 강제 | 준필수 |
-| **오토스케일러**| - | HPA, KEDA, Karpenter | 트래픽 부하에 따라 파드 및 노드 자동 증설 | 실무 준필수 |
+| **오토스케일러**| - | HPA, KEDA, Karpenter | 트래픽 부하에 따라 파드 및 노드 자동 증설 | 준필수 |
 
 ---
 
@@ -38,7 +38,7 @@
 ##### (1) CNI (네트워크 플러그인)
 쿠버네티스를 깔면 파드끼리 통신하는 랜선(가상 인터페이스)이 없습니다. CNI를 깔아야 파드에 `10.244.x.x` 같은 IP가 나옵니다.
 * **Flannel**: 가장 단순함. 패킷만 전달하며 네트워크 보안 정책(NetworkPolicy) 기능 없음.
-* **Calico**: 실무 표준. 강력한 방화벽 규칙(NetworkPolicy) 지원. iptables 기반.
+* **Calico**: 표준. 강력한 방화벽 규칙(NetworkPolicy) 지원. iptables 기반.
 * **Cilium**: 차세대 표준. eBPF 기반 초고속 패킷 처리, 저부하 서비스 메시 및 관측 기능 통합.
 
 ##### (2) Ingress Controller (외부 진입 라우터)
@@ -100,7 +100,7 @@ kubectl uncordon node01
 
 ---
 
-#### 3) 실전 트러블슈팅 및 상황별 선택 기준
+#### 3) 트러블슈팅 및 상황별 선택 기준
 
 * **마스터 노드(`controlplane`)에도 일반 파드가 배치되는 이유 확인**:
   ```bash
@@ -146,7 +146,7 @@ kubectl uncordon node01
 
 ---
 
-#### 4) 클러스터 업그레이드 전체 실전 절차 (`v1.36` ➔ `v1.37`)
+#### 4) 클러스터 업그레이드 전체 절차 (`v1.36` ➔ `v1.37`)
 
 ##### (1) 1단계: Controlplane (마스터 노드) 업그레이드
 ```bash
@@ -334,7 +334,7 @@ kubectl describe pod etcd-controlplane -n kube-system
 
 ---
 
-#### 5) 백업(`snapshot save`) 실전 명령어 & 연결 원리
+#### 5) 백업(`snapshot save`) 명령어 & 연결 원리
 `describe`로 확인한 주소와 인증서 3개를 그대로 끼워 넣어 스냅샷 파일 1개를 만듭니다:
 ```bash
 ETCDCTL_API=3 etcdctl \
@@ -344,11 +344,11 @@ ETCDCTL_API=3 etcdctl \
   --key=/etc/kubernetes/pki/etcd/server.key \
   snapshot save /opt/snapshot-pre-boot.db
 ```
-* **외우지 않는 이유**: CKA 시험 공식 문서(`Operating etcd clusters for Kubernetes`)에 명령어 틀이 그대로 적혀 있고, `--help`로도 조회 가능하며, 경로 4개는 `kubectl describe pod etcd-controlplane -n kube-system` 출력에서 보고 그대로 넣으면 됩니다.
+* **외우지 않는 이유**: 공식 문서(`Operating etcd clusters for Kubernetes`)에 명령어 틀이 그대로 적혀 있고, `--help`로도 조회 가능하며, 경로 4개는 `kubectl describe pod etcd-controlplane -n kube-system` 출력에서 보고 그대로 넣으면 됩니다.
 
 ---
 
-#### 6) 복구(`snapshot restore`) 실전 절차 (`kubeadm` Static Pod 기준)
+#### 6) 복구(`snapshot restore`) 절차 (`kubeadm` Static Pod 기준)
 백업 파일(`/opt/snapshot-pre-boot.db`)로 클러스터를 되돌릴 때는 **① `etcd`를 끄고 ➔ ② 새 폴더에 백업을 풀고 ➔ ③ `etcd.yaml`의 폴더 경로를 바꾼 뒤 ➔ ④ 다시 켭니다.**
 
 ```bash

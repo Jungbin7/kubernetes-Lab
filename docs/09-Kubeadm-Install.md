@@ -14,7 +14,7 @@
 #### 1단계: 재료와 공구 준비 (양쪽 노드)
 * **왜?**: 처음엔 둘 다 깡통 우분투 서버라서, 포크레인(`kubeadm`)·현장 반장(`kubelet`)·리모컨(`kubectl`)과 커널 네트워크 스위치를 먼저 켜야 함. (아직 조립 전이라 `k get nodes` 시 0개/에러.)
 * **커널 파라미터 (`sysctl`, 양쪽)**: `net.ipv4.ip_forward=1` 적용 후 `sudo sysctl --system` (패킷 포워딩 허용).
-* **저장소 등록 & 패키지 설치** (시험 시 공식 문서 `Installing kubeadm` 복사):
+* **저장소 등록 & 패키지 설치** (공식 문서 `Installing kubeadm` 복사):
   * `pkgs.k8s.io` 저장소 키/리스트 추가 후 `kubelet=1.37.0-1.1`, `kubeadm=1.37.0-1.1` 설치 + `apt-mark hold` (버전 고정).
   * `kubectl`은 **`controlplane`에만** 설치 (`node01`은 제외).
 

@@ -11,7 +11,7 @@
 
 ## 핵심 개념 및 복습 노트
 
-## Part 10. 트러블슈팅(Troubleshooting) 실전 패턴
+## Part 10. 트러블슈팅(Troubleshooting) 패턴
 
 ### 10.1 2계층 애플리케이션 장애 진단 & `Service` 포트 / `Endpoints` 원리
 
@@ -25,7 +25,7 @@ kubectl describe pod mysql -n <네임스페이스>    # 4. Labels, Port(3306), M
 ```
 * **주의**: YAML 추출은 `describe`가 아니라 **`kubectl get ... -o yaml`** 사용 (`describe`에는 `-o yaml` 옵션이 없음).
 
-#### 2) 자주 나오는 5가지 장애 유형 (`alpha` ~ `zeta` 실전 정리)
+#### 2) 자주 나오는 5가지 장애 유형 (`alpha` ~ `zeta` 정리)
 | 유형 | 증상 / 단서 | 원인 | 해결 |
 | :--- | :--- | :--- | :--- |
 | **서비스 이름 불일치** | `DB_Host=mysql-service`인데 `svc` 이름은 `mysql` | DNS 전화번호부에 해당 이름 없음 | `svc` 재생성(`expose pod mysql ...`) 또는 `DB_Host` 수정 |
@@ -34,7 +34,7 @@ kubectl describe pod mysql -n <네임스페이스>    # 4. Labels, Port(3306), M
 | **계정 / 비밀번호 불일치** | `DB_User`가 `sql-user`이거나 비번 불일치 | 웹 앱 환경변수와 DB `MYSQL_ROOT_PASSWORD` 다름 | `kubectl edit deploy` 또는 `mysql` 파드 재배포로 일치시키기 |
 | **`nodePort` 불일치 (`zeta`)** | 외부 접속 실패 (`8080:30088/TCP` 등 다른 포트) | `web-service`의 `nodePort`가 `30081`이 아님 | `kubectl edit svc web-service`로 `nodePort: 30081` 수정 |
 
-#### 3) `Service` 포트·`Endpoints` 및 실전 CLI 팁
+#### 3) `Service` 포트·`Endpoints` 및 CLI 팁
 * **`targetPort`는 `Service`에만 있나요?**
   * **네, `targetPort`는 오직 `Service` (`spec.ports[].targetPort`)에만 있습니다.**
   * `Pod` (컨테이너) 쪽에는 `targetPort`가 아니라 **`containerPort`**만 있으며, `Service`의 `targetPort`가 `Pod`의 `containerPort` 번호를 정확히 가리켜야 연결됩니다.
@@ -64,12 +64,12 @@ kubectl describe pod mysql -n <네임스페이스>    # 4. Labels, Port(3306), M
 * **`Deployment`로 파드를 만들었는데 계속 `Pending`**: `Deployment`는 `Pending` 파드 생성까지만 하고 노드 배치는 **`kube-scheduler`**가 담당하므로 `kube-scheduler-controlplane` 확인.
 * **`Deployment` 스케일링(`replicas: 2` ➔ `3`)이 안 됨**: `Deployment`/`ReplicaSet` 개수를 맞춰주는 **`kube-controller-manager-controlplane`** 확인.
 
-#### 2) `kubectl logs` vs `kubectl describe` 실전 선택 기준
+#### 2) `kubectl logs` vs `kubectl describe` 선택 기준
 * **`kubectl logs <파드명> -n kube-system`** (주의: `logs`는 파드 전용이므로 앞에 `pod`를 붙이지 말 것!):
   * 컨테이너 안 프로그램이 **일단 켜진 뒤** 설정 파일 등을 못 찾아 에러를 내뱉고 죽을 때 확인.
 * **`kubectl describe pod <파드명> -n kube-system`**:
   * 이미지 오타, 스케줄링 실패, 실행 파일 오타 등 **컨테이너가 켜지기도 전에** 실패(`Failed` / `BackOff`)할 때 `Events:` 확인.
-* **실무 루틴**: `logs` 먼저 보고 비어있으면 바로 `describe` 확인.
+* **루틴**: `logs` 먼저 보고 비어있으면 바로 `describe` 확인.
 
 #### 3) 긴 에러·로그 3초 판독법
 1. **`klog` 줄 (`I1208`, `E1208` ...)**:
@@ -163,7 +163,7 @@ kubectl describe pod mysql -n <네임스페이스>    # 4. Labels, Port(3306), M
 5. 수정 → `systemctl restart kubelet` → `exit` → `k get nodes`
 
 #### 7) 로그 읽기 팁
-* `journalctl` = systemd 서비스 로그 (`kubelet`, `containerd`). `dmesg` = 리눅스 커널 메시지 (OOM, 디스크, 드라이버). 시험은 거의 `journalctl`.
+* `journalctl` = systemd 서비스 로그 (`kubelet`, `containerd`). `dmesg` = 리눅스 커널 메시지 (OOM, 디스크, 드라이버). 대부분 `journalctl`을 사용합니다.
 * `I`=Info(무시), `E`=Error, `F`=Fatal. `E`/`F` 줄만 보면 됨.
 * `Unable to register mirror pod ...` 같은 반복 줄은 결과(노이즈)이지 원인이 아님.
 * 프롬프트 확인 필수: `controlplane ~`에서 치면 마스터 kubelet 로그가 나옴. 반드시 `ssh node01` 후 실행.
@@ -216,7 +216,7 @@ journalctl -u kubelet -p err -n 10 --no-pager
 
 외울 것은 딱 하나: **`/etc` = 사람이 쓰는 설정, `/var/lib` = 프로그램이 쓰는 데이터**.
 
-#### 2) 쿠버네티스 파일 위치 (시험에 나오는 것만)
+#### 2) 쿠버네티스 파일 위치 
 | 경로 | 무엇 | 언제 보나 |
 | :--- | :--- | :--- |
 | `/etc/kubernetes/manifests/` | Static Pod YAML (apiserver, etcd, scheduler, controller-manager) | Control Plane 장애 |
@@ -340,11 +340,11 @@ k get pods -n kube-system -w     # kube-proxy 1/1 Running, RESTARTS 증가 없�
 
 ---
 
-### 10.6 시험용 현실적인 명령어 (복잡한 grep 외우지 않기)
+### 10.6 자주 쓰는 조회 명령어 (복잡한 grep 외우지 않기)
 
-시험에서는 복잡한 정규식 대신 **단어 하나로 grep** 하거나 그냥 **`describe`/`logs`를 전체로 보고 눈으로 찾는** 것이 현실적입니다.
+복잡한 정규식 대신 **단어 하나로 grep** 하거나 그냥 **`describe`/`logs`를 전체로 보고 눈으로 찾는** 것이 현실적입니다.
 
-| 목적 | 시험용 단순 버전 |
+| 목적 | 단순 버전 |
 | :--- | :--- |
 | 특정 파드만 보기 | `k get pods -A \| grep proxy` |
 | CNI 있는지 | `k get pods -A` 를 그냥 눈으로 보기 (flannel/calico/weave 단어 찾기) |

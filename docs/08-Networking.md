@@ -142,7 +142,7 @@ k delete cm -n kube-flannel kube-flannel-cfg     # 설정 찌꺼기 제거
 rm /etc/cni/net.d/10-flannel.conflist           # 노드에 남은 CNI 설정 파일 제거
 ```
 
-#### 3) Calico (`v3.31.6`) 설치 (Operator + CRD + CR 실전)
+#### 3) Calico (`v3.31.6`) 설치 (Operator + CRD + CR)
 * **CRD + Operator**: `kubectl create -f`로 설치 (`operator-crds.yaml`, `tigera-operator.yaml`). 문서 URL의 버전을 요구 버전(`v3.31.6`)으로 맞춰야 함.
 * **CR (`custom-resources.yaml`)**: `cidr` 기본값 `192.168.0.0/16`을 클러스터 Pod CIDR(**`172.17.0.0/16`**)로 수정한 뒤 `kubectl create -f custom-resources.yaml`.
 * CNI 교체 후 기존 파드를 재시작하면 `NetworkPolicy`가 정상 동작해 차단(`Connection timed out`)됨.
@@ -189,7 +189,7 @@ rm /etc/cni/net.d/10-flannel.conflist           # 노드에 남은 CNI 설정 �
   * **불가능 예시**: `web-service.default.pod` (서비스에 `.pod` 붙임), `web-service.payroll.svc.cluster` (`.local` 빠짐).
 * **파드 `/etc/resolv.conf`의 `search` 자동 완성**: `내ns.svc.cluster.local`, `svc.cluster.local`, `cluster.local` 꼬리표를 자동으로 붙여서 조회.
 
-#### 3) 트러블슈팅 & 실전 명령
+#### 3) 트러블슈팅 & 명령
 * **다른 네임스페이스 DB 연결 오류**: `k get svc -A`로 DB 네임스페이스 확인 → 앱의 `DB_Host`를 `mysql`에서 **`mysql.<네임스페이스>`**로 수정 (`k edit deploy` 또는 `k set env deploy`).
 * **DNS 조회 테스트 및 호스트 파일 저장**:
   ```bash
@@ -214,11 +214,11 @@ rm /etc/cni/net.d/10-flannel.conflist           # 노드에 남은 CNI 설정 �
 * **`Host`**: 도메인 이름 (`www.google.com` 등). 지정 안 하면 **`*` (All Hosts)**.
 * **`Default backend`**: 규칙에 없는 경로(예: `/`)로 들어왔을 때 넘겨주는 기본 404 서비스. Ingress에 없으면 컨트롤러 설정(`k describe deploy -n traefik` → `--providers.kubernetesingressnginx.defaultbackendservice=app-space/default-backend-service`)을 따름.
 * **`pathType` (필수)**:
-  * **`Prefix`**: 해당 경로로 **시작하는 모든 주소** 매칭 (`/eat`, `/eat/menu` 등, 실무 99%).
+  * **`Prefix`**: 해당 경로로 **시작하는 모든 주소** 매칭 (`/eat`, `/eat/menu` 등, 99%).
   * **`Exact`**: 정확히 일치하는 주소만 매칭.
 * **`nginx.ingress.kubernetes.io/rewrite-target: /`**: 손님은 `/pay`로 들어오지만 백엔드 앱은 `/`에서 서비스할 때, `/pay`를 떼고 `/`로 바꿔서 전달하는 어노테이션.
 
-#### 3) 실전 명령어 (`k edit` & `k create ingress`)
+#### 3) 명령어 (`k edit` & `k create ingress`)
 ```bash
 # 기존 Ingress 수정 (경로 변경 / 추가)
 k edit ingress ingress-wear-watch -n app-space
@@ -287,7 +287,7 @@ k create ingress web-app-ingress -n webapp \
 * **`allowedRoutes` (`Gateway`)**: 어느 네임스페이스의 Route가 이 Gateway에 붙을 수 있는지 지정 (`from: All` / `Same` / `Selector`).
 * **컨트롤러 동작**: `nginx-gateway` 컨트롤러 파드가 `Gateway` 생성을 감지해 실제 프록시/포트를 열고(`Programmed: True`), `HTTPRoute`를 읽어 리버스 프록시 라우팅 규칙을 자동 반영함.
 
-#### 3) 실전 YAML (`Gateway` & `HTTPRoute`)
+#### 3) YAML (`Gateway` & `HTTPRoute`)
 ```yaml
 # 1) Gateway (nginx-gateway 네임스페이스)
 apiVersion: gateway.networking.k8s.io/v1

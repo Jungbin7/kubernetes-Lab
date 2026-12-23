@@ -59,10 +59,18 @@ grep -E "cert-file|ca-file" /etc/kubernetes/manifests/etcd.yaml
 ---
 
 ## 4. `openssl x509`로 인증서 상세 내용 조회하기
-`.crt` 파일은 인코딩되어 있어 `cat`이나 `openssl x509 -in <파일>`만 입력하면 읽을 수 없는 문자열이 출력됩니다. 반드시 **`-text -noout`** 옵션을 함께 붙여 사람이 읽을 수 있는 텍스트로 변환합니다.
+`.crt` 파일은 PEM 형식으로 인코딩되어 있어 `cat`이나 `openssl x509 -in <파일>`만 입력하면 `-----BEGIN CERTIFICATE-----`로 시작하는 암호화 문자열만 출력됩니다. 반드시 **`-text -noout`** 옵션을 함께 붙여 사람이 읽을 수 있는 텍스트로 변환합니다.
+
+### 명령어 및 옵션 설명
+| 옵션 | 역할 |
+| :--- | :--- |
+| **`x509`** | X.509 표준 형식의 디지털 인증서를 읽고 처리하는 `openssl` 하위 명령어입니다. |
+| **`-in <파일경로>`** | 내용을 조회할 인증서 파일의 경로를 지정합니다. |
+| **`-text`** | 인코딩된 인증서 내부 정보를 사람이 읽을 수 있는 텍스트 형식으로 풀어서 출력합니다. |
+| **`-noout`** | 출력 맨 아래에 함께 붙어 나오는 `-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----` 원본 인코딩 블록을 생략합니다. `-text`만 쓰고 `-noout`을 빼면 번역된 텍스트 아래에 원본 문자열까지 길게 출력됩니다. |
 
 ```bash
-# 1. 인증서 전체 내용 출력 (-text: 텍스트 변환, -noout: 원본 인코딩 블록 생략)
+# 1. 인증서 전체 내용 출력
 openssl x509 -in /etc/kubernetes/pki/apiserver.crt -text -noout
 
 # 2. 주인(Subject CN)과 발급자(Issuer CN) 확인
@@ -73,6 +81,9 @@ openssl x509 -in /etc/kubernetes/pki/apiserver.crt -text -noout | grep -A 1 "Sub
 
 # 4. 유효기간(Validity) 확인
 openssl x509 -in /etc/kubernetes/pki/apiserver.crt -text -noout | grep -A 2 "Validity"
+
+# 참고: grep 없이 전용 옵션으로 특정 항목만 바로 출력하기
+openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -subject -issuer -dates
 ```
 
 ### 주요 항목 해석

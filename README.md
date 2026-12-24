@@ -12,7 +12,7 @@
 | 03 | Logging and Monitoring (Cluster Components, Application Logs) | 2 | [03-Logging-Monitoring/](./docs/03-Logging-Monitoring/) (`01-Monitor-Cluster-Components`, `02-Managing-Application-Logs`) |
 | 04 | Application Lifecycle Management (Rolling Update, Command/Args, Env/Secret, Multi-Container, Scaling/HPA/VPA) | 10 | [04-App-Lifecycle/](./docs/04-App-Lifecycle/) (`01-Rolling-Updates-and-Rollbacks` ~ `09-VPA`) |
 | 05 | Cluster Maintenance (OS/Cluster Upgrade, ETCD Backup & Restore) | 3 | [05-Cluster-Maintenance.md](./docs/05-Cluster-Maintenance.md) |
-| 06 | Security (Certificates, KubeConfig, RBAC, ServiceAccount, ImagePullSecrets, SecurityContext, NetworkPolicy, CRD) | 10 | [06-Security.md](./docs/06-Security.md) |
+| 06 | Security (Certificates, KubeConfig, RBAC, ServiceAccount, ImagePullSecrets, SecurityContext, NetworkPolicy, CRD) | 10 | [06-Security/](./docs/06-Security/) (`01-View-Certificate-Details` ~ `03-KubeConfig`) |
 | 07 | Storage (CSI Volume Expansion, PV/PVC, StorageClass) | 3 | [07-Storage.md](./docs/07-Storage.md) |
 | 08 | Networking (Explore, CNI, Service Networking, CoreDNS, Ingress 1 & 2, Gateway API) | 8 | [08-Networking.md](./docs/08-Networking.md) |
 | 09 | Install Kubernetes the kubeadm way | 1 | [09-Kubeadm-Install.md](./docs/09-Kubeadm-Install.md) |
